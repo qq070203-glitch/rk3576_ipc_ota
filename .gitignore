@@ -1,0 +1,11 @@
+build/
+build-arm64/
+*.o
+*.so
+*.a
+*.patch
+*.bin
+*.tar.gz
+core
+core.*
+.vscode/
