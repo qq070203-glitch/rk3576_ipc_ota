@@ -1,0 +1,30 @@
+[Unit]
+Description=RK3576 Edge Vision Watchdog Daemon & Atomic A/B OTA Manager
+After=network-online.target local-fs.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/edge
+Environment="EDGE_SHM_NAME=/rk3576_edge_ipc_v1"
+ExecStart=/opt/edge/bin/edge_daemon \
+    --shm ${EDGE_SHM_NAME} \
+    --ota-root /opt/edge/ota_slots \
+    --state-dir /var/lib/edge/ota_state \
+    --blackbox-dir /var/lib/edge/blackbox \
+    --incidents-dir /var/lib/edge/incidents \
+    --wdt-dev /dev/watchdog \
+    --lock-timeout-ms 500 \
+    --trial-window-sec 60 \
+    --grace-ms 3000
+Restart=always
+RestartSec=2
+TimeoutStopSec=10
+KillMode=process
+StandardOutput=journal
+StandardError=journal
+StateDirectory=edge
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

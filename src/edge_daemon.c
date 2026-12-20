@@ -71,6 +71,48 @@ static pid_t spawn_worker(const char* bin_path, char* const worker_argv[]) {
     return pid;
 }
 
+/* Strict graceful stop sequence to prevent EBUSY on V4L2/MPP hardware handles:
+ * SIGTERM -> poll waitpid up to grace_ms (while feeding WDT) -> SIGKILL -> waitpid. */
+static void stop_worker_gracefully(pid_t* child_pid, int wdt_fd, uint32_t grace_ms) {
+    if (!child_pid || *child_pid <= 0) return;
+    pid_t pid = *child_pid;
+    fprintf(stderr, "[daemon] graceful stop pid=%ld: sending SIGTERM (grace=%ums)\n",
+            (long)pid, grace_ms);
+    kill(pid, SIGTERM);
+
+    uint64_t deadline_ns = shm_mono_ns() + (uint64_t)grace_ms * 1000000ULL;
+    int st = 0;
+    while (shm_mono_ns() < deadline_ns) {
+        if (wdt_fd >= 0) ioctl(wdt_fd, WDIOC_KEEPALIVE, 0);
+        pid_t r = waitpid(pid, &st, WNOHANG);
+        if (r == pid) {
+            fprintf(stderr, "[daemon] pid=%ld exited gracefully after SIGTERM\n", (long)pid);
+            *child_pid = -1;
+            return;
+        }
+        usleep(50000); /* 50ms */
+    }
+
+    fprintf(stderr, "[daemon] pid=%ld ignored SIGTERM after %ums; escalating to SIGKILL\n",
+            (long)pid, grace_ms);
+    kill(pid, SIGKILL);
+    waitpid(pid, &st, 0);
+    fprintf(stderr, "[daemon] pid=%ld reaped after SIGKILL\n", (long)pid);
+    *child_pid = -1;
+}
+
+static size_t collect_kpi_history(const OtaKpiSample ring[OTA_KPI_RING_CAPACITY],
+                                  size_t total_samples, OtaKpiSample out[OTA_KPI_RING_CAPACITY]) {
+    size_t count = (total_samples < OTA_KPI_RING_CAPACITY) ? total_samples : OTA_KPI_RING_CAPACITY;
+    size_t start = (total_samples >= OTA_KPI_RING_CAPACITY)
+                       ? (total_samples % OTA_KPI_RING_CAPACITY)
+                       : 0;
+    for (size_t i = 0; i < count; ++i) {
+        out[i] = ring[(start + i) % OTA_KPI_RING_CAPACITY];
+    }
+    return count;
+}
+
 static void publish_daemon_control(ShmBusHandle* shm, const OtaStateRecord* ota,
                                    uint64_t cmd_seq, uint32_t cmd_code,
                                    uint32_t wdt_enabled, uint64_t restarts,
@@ -102,11 +144,13 @@ int main(int argc, char** argv) {
     const char* ota_root = "./ota_slots";
     const char* state_dir = "./ota_state";
     const char* blackbox_dir = "./blackbox";
+    const char* incidents_dir = OTA_DEFAULT_INCIDENTS_DIR;
     const char* worker_bin = NULL;
     const char* worker_arg_str = NULL;
     const char* wdt_dev = "/dev/watchdog";
     uint32_t lock_timeout_ms = 500;
     uint32_t trial_window_sec = 60;
+    uint32_t grace_ms = 3000;
     int max_runtime_sec = 0;
     int max_crashes = 0;
     int no_wdt = 0;
@@ -116,11 +160,13 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--ota-root") == 0 && i + 1 < argc) ota_root = argv[++i];
         else if (strcmp(argv[i], "--state-dir") == 0 && i + 1 < argc) state_dir = argv[++i];
         else if (strcmp(argv[i], "--blackbox-dir") == 0 && i + 1 < argc) blackbox_dir = argv[++i];
+        else if (strcmp(argv[i], "--incidents-dir") == 0 && i + 1 < argc) incidents_dir = argv[++i];
         else if (strcmp(argv[i], "--worker-bin") == 0 && i + 1 < argc) worker_bin = argv[++i];
         else if (strcmp(argv[i], "--worker-args") == 0 && i + 1 < argc) worker_arg_str = argv[++i];
         else if (strcmp(argv[i], "--wdt-dev") == 0 && i + 1 < argc) wdt_dev = argv[++i];
         else if (strcmp(argv[i], "--lock-timeout-ms") == 0 && i + 1 < argc) lock_timeout_ms = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--trial-window-sec") == 0 && i + 1 < argc) trial_window_sec = (uint32_t)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--grace-ms") == 0 && i + 1 < argc) grace_ms = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--max-runtime-sec") == 0 && i + 1 < argc) max_runtime_sec = atoi(argv[++i]);
         else if (strcmp(argv[i], "--max-crashes") == 0 && i + 1 < argc) max_crashes = atoi(argv[++i]);
         else if (strcmp(argv[i], "--no-wdt") == 0) no_wdt = 1;
@@ -163,7 +209,6 @@ int main(int argc, char** argv) {
         snprintf(resolved_worker, sizeof(resolved_worker), "%s/current/app", ota_root);
     }
 
-    /* Build optional worker argv */
     char arg_buf[512];
     char* worker_argv[32];
     int wi = 0;
@@ -178,6 +223,10 @@ int main(int argc, char** argv) {
         }
     }
     worker_argv[wi] = NULL;
+
+    OtaKpiSample kpi_ring[OTA_KPI_RING_CAPACITY];
+    memset(kpi_ring, 0, sizeof(kpi_ring));
+    size_t kpi_total = 0;
 
     uint64_t cmd_seq = 1;
     uint64_t restarts = 0;
@@ -210,7 +259,54 @@ int main(int argc, char** argv) {
         float temp_c = 0.0f;
         read_proc_health(child_pid, &rss_kb, &open_fds, &temp_c);
 
-        /* 2. Check worker exit / SIGKILL / OOM via waitpid(WNOHANG) */
+        /* Record rolling 10s KPI sample (50 * 200ms) for rollback incident snapshots */
+        OtaKpiSample sample;
+        memset(&sample, 0, sizeof(sample));
+        sample.timestamp_mono_ns = now_ns;
+        sample.vm_rss_kb = rss_kb;
+        sample.open_fds = open_fds;
+        sample.soc_temp_c = temp_c;
+        sample.mutex_timeout_count = ipc_atomic_load_acq_u64(&shm.region->mutex_timeout_count);
+        sample.dirty_rollback_count = ipc_atomic_load_acq_u64(&shm.region->dirty_rollback_count);
+        IpcTelemetryPayload tel_snap;
+        if (shm_read_telemetry_ro(&shm, &tel_snap) == 0) {
+            sample.seq = tel_snap.seq;
+            sample.fps = tel_snap.fps;
+            sample.bitrate_kbps = tel_snap.bitrate_kbps;
+            sample.e2e_p99_us = tel_snap.e2e_p99_us;
+            sample.npu_infer_err_count = tel_snap.npu_infer_err_count;
+            sample.rtcp_loss_pct = tel_snap.rtcp_loss_pct;
+            sample.fsm_state = tel_snap.fsm_state;
+        }
+        kpi_ring[kpi_total % OTA_KPI_RING_CAPACITY] = sample;
+        kpi_total++;
+
+        /* 2. Check for staged OTA switch:
+         * SIGTERM (3s) -> SIGKILL -> waitpid -> atomic rename() -> spawn new slot */
+        OtaStagedRecord staged;
+        if (ota_load_staged(state_dir, &staged) == 0) {
+            fprintf(stderr, "[daemon] staged OTA detected -> version=%s slot_%c\n",
+                    staged.new_version, staged.target_slot == IPC_OTA_SLOT_A ? 'a' : 'b');
+            shm_log_append(&shm, IPC_LOG_INFO, "OTA switch: graceful stop -> rename -> respawn");
+            stop_worker_gracefully(&child_pid, wdt_fd, grace_ms);
+            if (ota_commit_staged(ota_root, state_dir, &staged, &ota) == 0) {
+                if (!worker_bin) {
+                    snprintf(resolved_worker, sizeof(resolved_worker), "%s/current/app", ota_root);
+                    worker_argv[0] = resolved_worker;
+                }
+                ++restarts;
+                child_pid = spawn_worker(resolved_worker, worker_argv);
+                trial_start_ns = shm_mono_ns();
+                trial_healthy_ticks = 0;
+                publish_daemon_control(&shm, &ota, cmd_seq++, IPC_CMD_SELF_TEST_START,
+                                       wdt_fd >= 0 ? 1U : 0U, restarts, blackboxes,
+                                       trial_window_sec, lock_timeout_ms);
+                usleep(200000);
+                continue;
+            }
+        }
+
+        /* 3. Check worker exit / SIGKILL / OOM via waitpid(WNOHANG) */
         if (child_pid > 0) {
             int status = 0;
             pid_t r = waitpid(child_pid, &status, WNOHANG);
@@ -220,14 +316,12 @@ int main(int argc, char** argv) {
                 fprintf(stderr, "[daemon] worker pid=%ld exited (sig=%d code=%d)\n",
                         (long)child_pid, sig, code);
 
-                /* Attempt timed robust lock acquisition to trigger EOWNERDEAD dirty-slot rollback */
                 int lrc = shm_lock_robust_timed(&shm.region->telemetry_mutex, lock_timeout_ms,
                                                 shm.region, 0);
                 if (lrc == SHM_LOCK_OK || lrc == SHM_LOCK_RECOVERED) {
                     shm_unlock_robust(&shm.region->telemetry_mutex);
                 }
 
-                /* Capture Blackbox IMMEDIATELY even when SIGKILL/OOM leaves NO core file */
                 BlackboxEventInfo ev;
                 memset(&ev, 0, sizeof(ev));
                 ev.crash_seq = ++blackboxes;
@@ -241,6 +335,13 @@ int main(int argc, char** argv) {
                 ev.open_fds = open_fds;
                 ev.soc_temp_c = temp_c;
                 blackbox_capture(blackbox_dir, &shm, &ev);
+
+                if (ota.state == IPC_OTA_TRIAL &&
+                    (ota.trial_failures + 1U) >= ota.max_trial_failures) {
+                    OtaKpiSample ordered[OTA_KPI_RING_CAPACITY];
+                    size_t sc = collect_kpi_history(kpi_ring, kpi_total, ordered);
+                    ota_save_rollback_incident(incidents_dir, &ota, "worker_crash_exit", ordered, sc);
+                }
 
                 int rolled = ota_on_trial_failure(ota_root, state_dir, &ota);
                 if (rolled == 1) {
@@ -264,7 +365,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        /* 3. Timed robust mutex health probe — detects lock-held infinite loop / hang */
+        /* 4. CLOCK_MONOTONIC robust mutex health probe — detects lock-held hang */
         int lrc = shm_lock_robust_timed(&shm.region->telemetry_mutex, lock_timeout_ms,
                                         shm.region, 0);
         if (lrc == SHM_LOCK_OK || lrc == SHM_LOCK_RECOVERED) {
@@ -284,16 +385,15 @@ int main(int argc, char** argv) {
             }
         } else if (lrc == SHM_LOCK_TIMEOUT) {
             fprintf(stderr,
-                    "[daemon] HANG DETECTED: telemetry_mutex timed out (%ums); force-killing pid=%ld\n",
+                    "[daemon] HANG DETECTED: telemetry_mutex clocklock timed out (%ums); force-killing pid=%ld\n",
                     lock_timeout_ms, (long)child_pid);
-            shm_log_append(&shm, IPC_LOG_ERROR, "telemetry_mutex timedlock timeout; killing hung worker");
+            shm_log_append(&shm, IPC_LOG_ERROR, "telemetry_mutex clocklock timeout; killing hung worker");
 
             if (child_pid > 0) {
                 kill(child_pid, SIGKILL);
                 int status = 0;
                 waitpid(child_pid, &status, 0);
 
-                /* Recover abandoned lock & rollback any dirty slot BEFORE consistent() */
                 int rrc = shm_lock_robust_timed(&shm.region->telemetry_mutex, lock_timeout_ms,
                                                 shm.region, 0);
                 if (rrc == SHM_LOCK_OK || rrc == SHM_LOCK_RECOVERED) {
@@ -313,6 +413,13 @@ int main(int argc, char** argv) {
                 ev.open_fds = open_fds;
                 ev.soc_temp_c = temp_c;
                 blackbox_capture(blackbox_dir, &shm, &ev);
+
+                if (ota.state == IPC_OTA_TRIAL &&
+                    (ota.trial_failures + 1U) >= ota.max_trial_failures) {
+                    OtaKpiSample ordered[OTA_KPI_RING_CAPACITY];
+                    size_t sc = collect_kpi_history(kpi_ring, kpi_total, ordered);
+                    ota_save_rollback_incident(incidents_dir, &ota, "mutex_clocklock_timeout", ordered, sc);
+                }
 
                 int rolled = ota_on_trial_failure(ota_root, state_dir, &ota);
                 if (rolled == 1 && !worker_bin) {
@@ -344,25 +451,9 @@ int main(int argc, char** argv) {
         usleep(200000); /* 200ms watchdog tick */
     }
 
-    if (child_pid > 0) {
-        kill(child_pid, SIGTERM);
-        for (int i = 0; i < 10; ++i) {
-            int st = 0;
-            if (waitpid(child_pid, &st, WNOHANG) == child_pid) {
-                child_pid = -1;
-                break;
-            }
-            usleep(100000);
-        }
-        if (child_pid > 0) {
-            kill(child_pid, SIGKILL);
-            int st = 0;
-            waitpid(child_pid, &st, 0);
-        }
-    }
+    stop_worker_gracefully(&child_pid, wdt_fd, grace_ms);
 
     if (wdt_fd >= 0) {
-        /* Magic close to avoid unintended reboot on graceful stop */
         const char v = 'V';
         if (write(wdt_fd, &v, 1) < 0) {}
         close(wdt_fd);

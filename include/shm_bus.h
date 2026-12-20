@@ -26,7 +26,7 @@ int shm_bus_open_create(ShmBusHandle* h, const char* name);
 int shm_bus_open_attach(ShmBusHandle* h, const char* name, int read_only);
 void shm_bus_close(ShmBusHandle* h);
 
-/* Timed robust mutex lock: NEVER blocks indefinitely.
+/* Timed robust mutex lock using CLOCK_MONOTONIC (immune to NTP wall-clock jumps).
  * On EOWNERDEAD, inspects commit_magic + CRC32 and rolls back dirty slots
  * BEFORE calling pthread_mutex_consistent(). */
 int shm_lock_robust_timed(pthread_mutex_t* mtx, uint32_t timeout_ms,

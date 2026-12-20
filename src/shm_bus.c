@@ -238,7 +238,7 @@ int shm_lock_robust_timed(pthread_mutex_t* mtx, uint32_t timeout_ms,
     if (!mtx || !region) return SHM_LOCK_ERROR;
 
     struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
+    clock_gettime(CLOCK_MONOTONIC, &ts);
     ts.tv_sec += (time_t)(timeout_ms / 1000U);
     ts.tv_nsec += (long)((timeout_ms % 1000U) * 1000000UL);
     if (ts.tv_nsec >= 1000000000L) {
@@ -246,7 +246,7 @@ int shm_lock_robust_timed(pthread_mutex_t* mtx, uint32_t timeout_ms,
         ts.tv_nsec -= 1000000000L;
     }
 
-    int rc = pthread_mutex_timedlock(mtx, &ts);
+    int rc = pthread_mutex_clocklock(mtx, CLOCK_MONOTONIC, &ts);
     if (rc == 0) {
         return SHM_LOCK_OK;
     }
@@ -266,7 +266,7 @@ int shm_lock_robust_timed(pthread_mutex_t* mtx, uint32_t timeout_ms,
         ipc_atomic_fetch_add_u64(&region->mutex_timeout_count, 1ULL);
         return SHM_LOCK_TIMEOUT;
     }
-    fprintf(stderr, "[shm_bus] ERROR: pthread_mutex_timedlock failed: %s\n", strerror(rc));
+    fprintf(stderr, "[shm_bus] ERROR: pthread_mutex_clocklock(CLOCK_MONOTONIC) failed: %s\n", strerror(rc));
     return SHM_LOCK_ERROR;
 }
 

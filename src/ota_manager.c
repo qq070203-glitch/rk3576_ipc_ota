@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "ota_manager.h"
 #include "sha256.h"
+#include "shm_bus.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -277,6 +278,180 @@ int ota_apply_update(const char* ota_root, const char* state_dir,
     if (ota_switch_symlink_atomic(ota_root, target_name) != 0) return -6;
 
     printf("[ota] switched atomically to %s (version=%s state=TRIAL)\n", target_name, new_version);
+    return 0;
+}
+
+static uint32_t ota_staged_crc(const OtaStagedRecord* s) {
+    return ipc_crc32(s, offsetof(OtaStagedRecord, crc32));
+}
+
+int ota_stage_update(const char* ota_root, const char* state_dir,
+                     const char* new_version, const char* src_artifact,
+                     const char* expected_sha256_hex) {
+    OtaStateRecord rec;
+    if (ota_state_load(state_dir, &rec) != 0) {
+        fprintf(stderr, "[ota] ERROR: failed to load OTA state from %s\n", state_dir);
+        return -1;
+    }
+    if (ota_is_blacklisted(&rec, new_version)) {
+        fprintf(stderr, "[ota] REJECTED: version '%s' is BLACKLISTED\n", new_version);
+        return -2;
+    }
+    if (expected_sha256_hex && expected_sha256_hex[0]) {
+        char actual[65];
+        if (sha256_file_hex(src_artifact, actual) != 0 ||
+            strcmp(actual, expected_sha256_hex) != 0) {
+            fprintf(stderr, "[ota] REJECTED: SHA-256 mismatch for %s\n", src_artifact);
+            return -3;
+        }
+    }
+
+    uint32_t target_slot = rec.active_slot ^ 1U;
+    const char* target_name = (target_slot == IPC_OTA_SLOT_A) ? "slot_a" : "slot_b";
+    char target_dir[512];
+    char target_bin[560];
+    snprintf(target_dir, sizeof(target_dir), "%s/%s", ota_root, target_name);
+    snprintf(target_bin, sizeof(target_bin), "%s/app", target_dir);
+    ota_mkdir_p(target_dir);
+
+    if (src_artifact && src_artifact[0]) {
+        if (copy_file_fsync(src_artifact, target_bin) != 0) {
+            fprintf(stderr, "[ota] ERROR: failed to copy artifact %s -> %s\n", src_artifact, target_bin);
+            return -4;
+        }
+        ota_fsync_dir(target_dir);
+    }
+
+    OtaStagedRecord staged;
+    memset(&staged, 0, sizeof(staged));
+    staged.magic = OTA_STAGED_MAGIC;
+    staged.target_slot = target_slot;
+    snprintf(staged.new_version, IPC_OTA_VERSION_MAX, "%s", new_version);
+    staged.staged_mono_ns = shm_mono_ns();
+    staged.crc32 = ota_staged_crc(&staged);
+
+    char tmp_path[560], dst_path[560];
+    snprintf(tmp_path, sizeof(tmp_path), "%s/ota_staged.bin.tmp.%ld", state_dir, (long)getpid());
+    snprintf(dst_path, sizeof(dst_path), "%s/ota_staged.bin", state_dir);
+    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -5;
+    ssize_t w = write(fd, &staged, sizeof(staged));
+    fsync(fd);
+    close(fd);
+    if (w != (ssize_t)sizeof(staged) || rename(tmp_path, dst_path) != 0) {
+        unlink(tmp_path);
+        return -6;
+    }
+    ota_fsync_dir(state_dir);
+    printf("[ota] staged %s (version=%s) for graceful daemon switch\n", target_name, new_version);
+    return 0;
+}
+
+int ota_load_staged(const char* state_dir, OtaStagedRecord* out) {
+    if (!state_dir || !out) return -1;
+    char path[560];
+    snprintf(path, sizeof(path), "%s/ota_staged.bin", state_dir);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    ssize_t n = read(fd, out, sizeof(*out));
+    close(fd);
+    if (n != (ssize_t)sizeof(*out)) return -2;
+    if (out->magic != OTA_STAGED_MAGIC || out->target_slot > IPC_OTA_SLOT_B) return -3;
+    if (out->crc32 != ota_staged_crc(out)) return -4;
+    return 0;
+}
+
+int ota_commit_staged(const char* ota_root, const char* state_dir,
+                      const OtaStagedRecord* staged, OtaStateRecord* rec) {
+    if (!ota_root || !state_dir || !staged || !rec) return -1;
+    const char* target_name = (staged->target_slot == IPC_OTA_SLOT_A) ? "slot_a" : "slot_b";
+
+    rec->prev_slot = rec->active_slot;
+    rec->active_slot = staged->target_slot;
+    rec->state = IPC_OTA_TRIAL;
+    rec->trial_failures = 0;
+    snprintf(rec->slot_version[staged->target_slot], IPC_OTA_VERSION_MAX, "%s", staged->new_version);
+
+    if (ota_state_save(state_dir, rec) != 0) return -2;
+    if (ota_switch_symlink_atomic(ota_root, target_name) != 0) return -3;
+
+    char staged_path[560];
+    snprintf(staged_path, sizeof(staged_path), "%s/ota_staged.bin", state_dir);
+    unlink(staged_path);
+    ota_fsync_dir(state_dir);
+
+    fprintf(stderr, "[ota] gracefully switched atomically to %s (version=%s state=TRIAL)\n",
+            target_name, staged->new_version);
+    return 0;
+}
+
+int ota_save_rollback_incident(const char* incidents_dir, const OtaStateRecord* ota,
+                               const char* reason, const OtaKpiSample* samples,
+                               size_t sample_count) {
+    if (!incidents_dir || !incidents_dir[0] || !ota) return -1;
+    if (ota_mkdir_p(incidents_dir) != 0) {
+        fprintf(stderr, "[ota] ERROR: cannot create incidents_dir %s: %s\n",
+                incidents_dir, strerror(errno));
+        return -1;
+    }
+
+    uint64_t ts_ms = shm_mono_ns() / 1000000ULL;
+    const char* failed_ver = ota->slot_version[ota->active_slot];
+    char safe_ver[IPC_OTA_VERSION_MAX];
+    size_t vi = 0;
+    for (; failed_ver[vi] && vi + 1 < sizeof(safe_ver); ++vi) {
+        char c = failed_ver[vi];
+        safe_ver[vi] = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_') ? c : '_';
+    }
+    safe_ver[vi] = '\0';
+
+    char tmp_path[640], dst_path[640];
+    snprintf(tmp_path, sizeof(tmp_path), "%s/rollback_%lu_%s.json.tmp.%ld",
+             incidents_dir, (unsigned long)ts_ms, safe_ver, (long)getpid());
+    snprintf(dst_path, sizeof(dst_path), "%s/rollback_%lu_%s.json",
+             incidents_dir, (unsigned long)ts_ms, safe_ver);
+
+    FILE* fp = fopen(tmp_path, "w");
+    if (!fp) return -2;
+
+    fprintf(fp, "{\n");
+    fprintf(fp, "  \"timestamp_mono_ms\": %lu,\n", (unsigned long)ts_ms);
+    fprintf(fp, "  \"failed_slot\": \"slot_%c\",\n", ota->active_slot == IPC_OTA_SLOT_A ? 'a' : 'b');
+    fprintf(fp, "  \"failed_version\": \"%s\",\n", failed_ver);
+    fprintf(fp, "  \"rollback_to_slot\": \"slot_%c\",\n", ota->prev_slot == IPC_OTA_SLOT_A ? 'a' : 'b');
+    fprintf(fp, "  \"rollback_to_version\": \"%s\",\n", ota->slot_version[ota->prev_slot]);
+    fprintf(fp, "  \"trial_failures\": %u,\n", ota->trial_failures + 1U);
+    fprintf(fp, "  \"reason\": \"%s\",\n", reason ? reason : "trial_failure");
+    fprintf(fp, "  \"kpi_last_10s\": [\n");
+    for (size_t i = 0; i < sample_count; ++i) {
+        const OtaKpiSample* s = &samples[i];
+        fprintf(fp,
+                "    {\"ts_ns\": %lu, \"seq\": %lu, \"fps\": %.2f, \"bitrate_kbps\": %u, "
+                "\"e2e_p99_us\": %u, \"npu_err\": %lu, \"vm_rss_kb\": %u, \"open_fds\": %u, "
+                "\"soc_temp_c\": %.1f, \"rtcp_loss_pct\": %.2f, \"fsm_state\": %u, "
+                "\"mutex_timeouts\": %lu, \"dirty_rollbacks\": %lu}%s\n",
+                (unsigned long)s->timestamp_mono_ns, (unsigned long)s->seq,
+                s->fps, s->bitrate_kbps, s->e2e_p99_us,
+                (unsigned long)s->npu_infer_err_count, s->vm_rss_kb, s->open_fds,
+                s->soc_temp_c, s->rtcp_loss_pct, s->fsm_state,
+                (unsigned long)s->mutex_timeout_count,
+                (unsigned long)s->dirty_rollback_count,
+                (i + 1 < sample_count) ? "," : "");
+    }
+    fprintf(fp, "  ]\n");
+    fprintf(fp, "}\n");
+
+    fflush(fp);
+    fsync(fileno(fp));
+    fclose(fp);
+    if (rename(tmp_path, dst_path) != 0) {
+        unlink(tmp_path);
+        return -3;
+    }
+    ota_fsync_dir(incidents_dir);
+    fprintf(stderr, "[ota] saved rollback incident snapshot: %s (samples=%zu)\n",
+            dst_path, sample_count);
     return 0;
 }
 

@@ -10,6 +10,7 @@ int main(int argc, char** argv) {
         printf("Usage:\n");
         printf("  %s init  --ota-root dir --state-dir dir [--ver-a v] [--ver-b v]\n", argv[0]);
         printf("  %s apply --ota-root dir --state-dir dir --version v --artifact path [--sha256 hex]\n", argv[0]);
+        printf("  %s stage --ota-root dir --state-dir dir --version v --artifact path [--sha256 hex]\n", argv[0]);
         printf("  %s sha256 path\n", argv[0]);
         return 0;
     }
@@ -35,7 +36,8 @@ int main(int argc, char** argv) {
         return ota_state_init(ota_root, state_dir, va, vb) == 0 ? 0 : 1;
     }
 
-    if (strcmp(argv[1], "apply") == 0) {
+    if (strcmp(argv[1], "apply") == 0 || strcmp(argv[1], "stage") == 0) {
+        int is_stage = (strcmp(argv[1], "stage") == 0);
         const char* ota_root = "./ota_slots";
         const char* state_dir = "./ota_state";
         const char* ver = NULL;
@@ -52,7 +54,10 @@ int main(int argc, char** argv) {
             fprintf(stderr, "Missing --version\n");
             return 1;
         }
-        return ota_apply_update(ota_root, state_dir, ver, art, sha) == 0 ? 0 : 2;
+        int rc = is_stage
+                     ? ota_stage_update(ota_root, state_dir, ver, art, sha)
+                     : ota_apply_update(ota_root, state_dir, ver, art, sha);
+        return rc == 0 ? 0 : 2;
     }
 
     fprintf(stderr, "Unknown command: %s\n", argv[1]);

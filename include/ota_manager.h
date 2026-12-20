@@ -3,12 +3,16 @@
 
 #include "ipc_schema.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
-#define OTA_STATE_MAGIC         0x4F544131U /* "OTA1" */
-#define OTA_MAX_BLACKLIST       8U
-#define OTA_DEFAULT_MAX_FAILS   3U
-#define OTA_DEFAULT_TRIAL_SEC   60U
+#define OTA_STATE_MAGIC            0x4F544131U /* "OTA1" */
+#define OTA_STAGED_MAGIC           0x4F545331U /* "OTS1" */
+#define OTA_MAX_BLACKLIST          8U
+#define OTA_DEFAULT_MAX_FAILS      3U
+#define OTA_DEFAULT_TRIAL_SEC      60U
+#define OTA_DEFAULT_INCIDENTS_DIR  "/var/lib/edge/incidents"
+#define OTA_KPI_RING_CAPACITY      50U /* 50 * 200ms = last 10 seconds */
 
 typedef struct OtaStateRecord {
     uint32_t magic;
@@ -26,6 +30,30 @@ typedef struct OtaStateRecord {
     uint32_t crc32;
 } OtaStateRecord;
 
+typedef struct OtaStagedRecord {
+    uint32_t magic;
+    uint32_t target_slot;
+    char     new_version[IPC_OTA_VERSION_MAX];
+    uint64_t staged_mono_ns;
+    uint32_t crc32;
+} OtaStagedRecord;
+
+typedef struct OtaKpiSample {
+    uint64_t timestamp_mono_ns;
+    uint64_t seq;
+    float    fps;
+    uint32_t bitrate_kbps;
+    uint32_t e2e_p99_us;
+    uint64_t npu_infer_err_count;
+    uint32_t vm_rss_kb;
+    uint32_t open_fds;
+    float    soc_temp_c;
+    float    rtcp_loss_pct;
+    uint32_t fsm_state;
+    uint64_t mutex_timeout_count;
+    uint64_t dirty_rollback_count;
+} OtaKpiSample;
+
 int ota_mkdir_p(const char* path);
 int ota_fsync_dir(const char* dir_path);
 
@@ -42,6 +70,21 @@ int ota_is_blacklisted(const OtaStateRecord* rec, const char* version);
 int ota_apply_update(const char* ota_root, const char* state_dir,
                      const char* new_version, const char* src_artifact,
                      const char* expected_sha256_hex);
+
+/* Staged update for zero-EBUSY daemon switch:
+ * copy into inactive slot now; daemon stops worker (SIGTERM 3s -> SIGKILL -> waitpid),
+ * then commits staged marker + atomic rename() + spawns new slot. */
+int ota_stage_update(const char* ota_root, const char* state_dir,
+                     const char* new_version, const char* src_artifact,
+                     const char* expected_sha256_hex);
+int ota_load_staged(const char* state_dir, OtaStagedRecord* out);
+int ota_commit_staged(const char* ota_root, const char* state_dir,
+                      const OtaStagedRecord* staged, OtaStateRecord* rec);
+
+/* Persist failed version + last 10s KPI degradation snapshot OUTSIDE A/B slots. */
+int ota_save_rollback_incident(const char* incidents_dir, const OtaStateRecord* ota,
+                               const char* reason, const OtaKpiSample* samples,
+                               size_t sample_count);
 
 /* Returns 1 if rollback was triggered, 0 if trial still pending, <0 on error. */
 int ota_on_trial_failure(const char* ota_root, const char* state_dir, OtaStateRecord* rec);

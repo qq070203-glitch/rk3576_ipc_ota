@@ -7,6 +7,12 @@
 #include <string.h>
 #include <unistd.h>
 
+static volatile sig_atomic_t g_term = 0;
+static void on_term(int sig) {
+    (void)sig;
+    g_term = 1;
+}
+
 int main(int argc, char** argv) {
     const char* shm_name = IPC_SHM_NAME_DEFAULT;
     const char* mode = "normal";
@@ -99,6 +105,24 @@ int main(int argc, char** argv) {
         }
         shm_bus_close(&shm);
         return 5;
+    }
+
+    if (strcmp(mode, "sigterm-graceful") == 0) {
+        signal(SIGTERM, on_term);
+        shm_log_append(&shm, IPC_LOG_INFO, "sigterm-graceful worker running");
+        while (!g_term) {
+            usleep(50000);
+        }
+        shm_log_append(&shm, IPC_LOG_INFO, "sigterm-graceful worker closed V4L2/MPP & flushed recorder");
+        fprintf(stderr, "[fault_worker] GRACEFUL_EXIT_OK\n");
+        shm_bus_close(&shm);
+        return 0;
+    }
+
+    if (strcmp(mode, "ignore-sigterm") == 0) {
+        signal(SIGTERM, SIG_IGN);
+        shm_log_append(&shm, IPC_LOG_WARN, "ignore-sigterm worker ignoring SIGTERM");
+        for (;;) sleep(10);
     }
 
     /* normal mode */
