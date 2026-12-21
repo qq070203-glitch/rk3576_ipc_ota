@@ -552,6 +552,75 @@ static void test_log_ring_read_recent_and_wrap(void) {
     printf("[PASS] test_log_ring_read_recent_and_wrap\n");
 }
 
+/* Test 10: Blackbox falls back to recent log_ring tail when entries are older than 5s. */
+static void test_blackbox_stale_log_fallback(void) {
+    char name[64];
+    make_shm_name(name, sizeof(name), "t10");
+    shm_unlink(name);
+
+    ShmBusHandle rw;
+    assert(shm_bus_open_create(&rw, name) == 0);
+    assert(shm_log_append(&rw, IPC_LOG_WARN, "pre-hang log entry") == 0);
+
+    /* Backdate entry[0] by 12s and refresh CRC32 so 5s time window returns 0 lines. */
+    IpcLogEntry* e0 = &rw.region->log_ring.entries[0];
+    if (e0->payload.timestamp_mono_ns >= 12000000000ULL) {
+        e0->payload.timestamp_mono_ns -= 12000000000ULL;
+    } else {
+        e0->payload.timestamp_mono_ns = 0ULL;
+    }
+    e0->crc32 = ipc_log_payload_crc(&e0->payload);
+
+    char td[] = "/tmp/rk3576_bb_fb_XXXXXX";
+    assert(mkdtemp(td) != NULL);
+
+    char probe_path[256];
+    snprintf(probe_path, sizeof(probe_path), "%s/probe.txt", td);
+    assert(shm_log_dump_last_ns(&rw, 5000000000ULL, probe_path) == 0U);
+    unlink(probe_path);
+
+    BlackboxEventInfo info;
+    memset(&info, 0, sizeof(info));
+    info.crash_seq = 1;
+    info.child_pid = 2001;
+    info.signal_num = SIGKILL;
+    info.killed_for_hang = 1;
+    info.ota_active_slot = IPC_OTA_SLOT_A;
+    info.vm_rss_kb = 4096;
+    info.open_fds = 12;
+    strncpy(info.ota_version, "1.0.0", IPC_OTA_VERSION_MAX - 1);
+    assert(blackbox_capture(td, &rw, &info) == 0);
+
+    DIR* d = opendir(td);
+    assert(d != NULL);
+    struct dirent* ent;
+    int found = 0;
+    while ((ent = readdir(d)) != NULL) {
+        if (strncmp(ent->d_name, "crash_", 6) != 0) continue;
+        char logs_path[512];
+        snprintf(logs_path, sizeof(logs_path), "%s/%s/shm_logs_last5s.txt", td, ent->d_name);
+        FILE* fp = fopen(logs_path, "r");
+        assert(fp != NULL);
+        char buf[1024];
+        size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+        fclose(fp);
+        buf[n] = '\0';
+        assert(n > 0U);
+        assert(strstr(buf, "fallback: no logs within last 5s") != NULL);
+        assert(strstr(buf, "pre-hang log entry") != NULL);
+        found = 1;
+    }
+    closedir(d);
+    assert(found == 1);
+
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", td);
+    assert(system(cmd) == 0);
+    shm_bus_close(&rw);
+    shm_unlink(name);
+    printf("[PASS] test_blackbox_stale_log_fallback\n");
+}
+
 int main(void) {
     test_four_rings_roundtrip();
     test_reconnect_seq_continuation();
@@ -562,6 +631,7 @@ int main(void) {
     test_ota_state_and_rollback();
     test_blackbox_quota_and_contents();
     test_log_ring_read_recent_and_wrap();
-    printf("[ALL PASS] 9/9 tests succeeded\n");
+    test_blackbox_stale_log_fallback();
+    printf("[ALL PASS] 10/10 tests succeeded\n");
     return 0;
 }

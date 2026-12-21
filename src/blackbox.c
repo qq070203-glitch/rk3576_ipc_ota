@@ -117,6 +117,37 @@ static void capture_dmesg_tail(const char* out_path) {
     fclose(out);
 }
 
+static size_t dump_recent_logs_fallback(const ShmBusHandle* shm, const char* out_path,
+                                        size_t max_entries) {
+    if (!shm || !shm->region || !out_path || max_entries == 0U) return 0U;
+    IpcLogPayload* entries = (IpcLogPayload*)calloc(max_entries, sizeof(IpcLogPayload));
+    if (!entries) return 0U;
+
+    size_t n = shm_read_logs_recent(shm, entries, max_entries);
+    if (n == 0U) {
+        free(entries);
+        return 0U;
+    }
+
+    FILE* fp = fopen(out_path, "w");
+    if (!fp) {
+        free(entries);
+        return 0U;
+    }
+
+    fprintf(fp, "# fallback: no logs within last 5s (e.g. hang/freeze); dumped last %zu entries from log_ring\n", n);
+    for (size_t i = 0; i < n; ++i) {
+        fprintf(fp, "[%lu] lvl=%u seq=%u %s\n",
+                (unsigned long)entries[i].timestamp_mono_ns,
+                entries[i].level, entries[i].seq, entries[i].msg);
+    }
+    fflush(fp);
+    fsync(fileno(fp));
+    fclose(fp);
+    free(entries);
+    return n;
+}
+
 int blackbox_capture(const char* blackbox_dir, const ShmBusHandle* shm,
                      const BlackboxEventInfo* info) {
     if (!blackbox_dir || !info) return -1;
@@ -155,10 +186,13 @@ int blackbox_capture(const char* blackbox_dir, const ShmBusHandle* shm,
         fclose(mf);
     }
 
-    /* 2. SHM last 5 seconds flight-recorder log ring */
+    /* 2. SHM last 5 seconds flight-recorder log ring (fallback to recent tail if frozen >5s) */
     char logs_path[600];
     snprintf(logs_path, sizeof(logs_path), "%s/shm_logs_last5s.txt", bundle_dir);
     size_t log_lines = shm ? shm_log_dump_last_ns(shm, 5000000000ULL, logs_path) : 0;
+    if (log_lines == 0 && shm) {
+        log_lines = dump_recent_logs_fallback(shm, logs_path, 64U);
+    }
 
     /* 3. SHM recent structured alarm events */
     char alarms_path[600];

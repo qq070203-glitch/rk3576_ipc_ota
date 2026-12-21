@@ -290,6 +290,8 @@ int main(int argc, char** argv) {
     uint64_t zero_fps_since_ns = 0ULL;
     uint64_t pending_respawn_ns = 0ULL;
     uint32_t backoff_ms = 0U;
+    uint32_t last_rss_kb = 0U;
+    uint32_t last_open_fds = 0U;
     int trial_healthy_ticks = 0;
     int stop = 0;
 
@@ -343,6 +345,8 @@ int main(int argc, char** argv) {
             trial_start_ns = now_ns;
             zero_fps_since_ns = 0ULL;
             trial_healthy_ticks = 0;
+            last_rss_kb = 0U;
+            last_open_fds = 0U;
             child_pid = spawn_worker(resolved_worker, worker_argv, &orig_mask);
             fprintf(stderr, "[daemon] respawned worker pid=%ld (restart=%lu backoff=%ums)\n",
                     (long)child_pid, (unsigned long)restarts, backoff_ms);
@@ -376,6 +380,12 @@ int main(int argc, char** argv) {
             sample.av_sync_offset_ms = tel_snap.av_sync_offset_ms;
             sample.fsm_state = tel_snap.fsm_state;
         }
+        if (rss_kb > 0U) last_rss_kb = rss_kb;
+        if (open_fds > 0U) last_open_fds = open_fds;
+        if (child_pid > 0 && has_tel && tel_snap.producer_pid == (uint32_t)child_pid) {
+            if (last_rss_kb == 0U && tel_snap.vm_rss_kb > 0U) last_rss_kb = tel_snap.vm_rss_kb;
+            if (last_open_fds == 0U && tel_snap.open_fds > 0U) last_open_fds = tel_snap.open_fds;
+        }
         kpi_ring[kpi_total % OTA_KPI_RING_CAPACITY] = sample;
         kpi_total++;
 
@@ -395,6 +405,8 @@ int main(int argc, char** argv) {
                 trial_healthy_ticks = 0;
                 worker_spawn_ns = shm_mono_ns();
                 trial_start_ns = worker_spawn_ns;
+                last_rss_kb = 0U;
+                last_open_fds = 0U;
                 child_pid = spawn_worker(resolved_worker, worker_argv, &orig_mask);
                 fprintf(stderr, "[daemon] OTA trial started pid=%ld version=%s window=%us\n",
                         (long)child_pid, ota.slot_version[ota.active_slot], trial_window_sec);
@@ -424,8 +436,13 @@ int main(int argc, char** argv) {
                 ev.killed_for_hang = 0;
                 ev.ota_active_slot = ota.active_slot;
                 strncpy(ev.ota_version, ota.slot_version[ota.active_slot], IPC_OTA_VERSION_MAX - 1);
-                ev.vm_rss_kb = rss_kb;
-                ev.open_fds = open_fds;
+                int use_tel_proc = (has_tel && tel_snap.producer_pid == (uint32_t)child_pid);
+                ev.vm_rss_kb = (use_tel_proc && tel_snap.vm_rss_kb > 0U)
+                                   ? tel_snap.vm_rss_kb
+                                   : ((rss_kb > 0U) ? rss_kb : last_rss_kb);
+                ev.open_fds = (use_tel_proc && tel_snap.open_fds > 0U)
+                                  ? tel_snap.open_fds
+                                  : ((open_fds > 0U) ? open_fds : last_open_fds);
                 ev.soc_temp_c = temp_c;
                 blackbox_capture(blackbox_dir, &shm, &ev);
 
@@ -464,10 +481,12 @@ int main(int argc, char** argv) {
             int pipeline_ready = tel_is_current_run && (tel_snap.pipeline_ready != 0U);
             int monitor_active = pipeline_ready || past_warmup;
 
-            int hb_fresh = tel_is_current_run &&
-                           (now_ns >= tel_snap.heartbeat_mono_ns) &&
-                           ((now_ns - tel_snap.heartbeat_mono_ns) < (uint64_t)hang_sec * 1000000000ULL);
-            int healthy = tel_is_current_run && hb_fresh && (tel_snap.fps > 0.0f);
+            uint64_t hang_limit_ns = (uint64_t)hang_sec * 1000000000ULL;
+            uint64_t hb_age_ns = (tel_is_current_run && now_ns >= tel_snap.heartbeat_mono_ns)
+                                     ? (now_ns - tel_snap.heartbeat_mono_ns)
+                                     : 0ULL;
+            int hb_stale = tel_is_current_run && (hb_age_ns >= hang_limit_ns);
+            int healthy = tel_is_current_run && !hb_stale && (tel_snap.fps > 0.0f);
 
             if (healthy) {
                 zero_fps_since_ns = 0ULL;
@@ -489,7 +508,10 @@ int main(int argc, char** argv) {
                     zero_fps_since_ns = now_ns;
                 }
                 uint64_t hung_ns = now_ns - zero_fps_since_ns;
-                if (hung_ns >= (uint64_t)hang_sec * 1000000000ULL) {
+                if (hb_stale && hb_age_ns > hung_ns) {
+                    hung_ns = hb_age_ns;
+                }
+                if (hung_ns >= hang_limit_ns) {
                     fprintf(stderr,
                             "[daemon] HANG DETECTED: pid=%ld FPS==0 or stale heartbeat for %lus (post-warmup); force-killing\n",
                             (long)child_pid, (unsigned long)(hung_ns / 1000000000ULL));
@@ -507,8 +529,8 @@ int main(int argc, char** argv) {
                     ev.killed_for_hang = 1;
                     ev.ota_active_slot = ota.active_slot;
                     strncpy(ev.ota_version, ota.slot_version[ota.active_slot], IPC_OTA_VERSION_MAX - 1);
-                    ev.vm_rss_kb = rss_kb;
-                    ev.open_fds = open_fds;
+                    ev.vm_rss_kb = (rss_kb > 0U) ? rss_kb : last_rss_kb;
+                    ev.open_fds = (open_fds > 0U) ? open_fds : last_open_fds;
                     ev.soc_temp_c = temp_c;
                     blackbox_capture(blackbox_dir, &shm, &ev);
 
