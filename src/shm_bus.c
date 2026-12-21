@@ -449,6 +449,33 @@ int shm_log_append(ShmBusHandle* h, uint32_t level, const char* msg) {
     return write_log_impl(h, &payload);
 }
 
+int shm_read_log_at(const ShmBusHandle* h, uint64_t seq_1based, IpcLogPayload* out) {
+    if (!h || !h->region || !out) return -EINVAL;
+    if (seq_1based == 0ULL) return -ENOENT;
+    return read_log_at_impl(h, seq_1based, out);
+}
+
+size_t shm_read_logs_recent(const ShmBusHandle* h, IpcLogPayload* out_entries, size_t max_entries) {
+    if (!h || !h->region || !out_entries || max_entries == 0U) return 0U;
+
+    uint64_t wseq = ipc_atomic_load_acq_u64(&h->region->log_ring.write_seq);
+    if (wseq == 0ULL) return 0U;
+
+    uint64_t available = (wseq > IPC_LOG_RING_CAPACITY) ? (uint64_t)IPC_LOG_RING_CAPACITY : wseq;
+    uint64_t want = ((uint64_t)max_entries < available) ? (uint64_t)max_entries : available;
+    uint64_t start = wseq - want + 1ULL;
+
+    size_t count = 0U;
+    for (uint64_t s = start; s <= wseq; ++s) {
+        IpcLogPayload entry;
+        if (read_log_at_impl(h, s, &entry) != 0) continue;
+        if (entry.seq != (uint32_t)s) continue;
+        entry.msg[IPC_LOG_MSG_MAX - 1] = '\0';
+        out_entries[count++] = entry;
+    }
+    return count;
+}
+
 size_t shm_log_dump_last_ns(const ShmBusHandle* h, uint64_t window_ns, const char* out_path) {
     if (!h || !h->region || !out_path) return 0;
     FILE* fp = fopen(out_path, "w");

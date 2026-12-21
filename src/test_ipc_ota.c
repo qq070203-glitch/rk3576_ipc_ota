@@ -471,6 +471,87 @@ static void test_blackbox_quota_and_contents(void) {
     printf("[PASS] test_blackbox_quota_and_contents\n");
 }
 
+/* Test 9: Lock-free read-only log_ring tail read, wrap-around & dirty-slot skip. */
+static void test_log_ring_read_recent_and_wrap(void) {
+    char name[64];
+    make_shm_name(name, sizeof(name), "t9");
+    shm_unlink(name);
+
+    ShmBusHandle rw, ro;
+    assert(shm_bus_open_create(&rw, name) == 0);
+    assert(shm_bus_open_attach(&ro, name, 1) == 0);
+
+    IpcLogPayload buf[IPC_LOG_RING_CAPACITY];
+    IpcLogPayload single;
+
+    /* 1. Empty log_ring */
+    assert(shm_read_logs_recent(&ro, buf, 10) == 0U);
+    assert(shm_read_log_at(&ro, 0ULL, &single) == -ENOENT);
+
+    /* 2. Partial fill across all 5 log levels */
+    const uint32_t lvls[5] = {
+        IPC_LOG_DEBUG, IPC_LOG_INFO, IPC_LOG_WARN, IPC_LOG_ERROR, IPC_LOG_FATAL
+    };
+    const char* msgs[5] = {
+        "dbg-1", "inf-2", "wrn-3", "err-4", "ftl-5"
+    };
+    for (int i = 0; i < 5; ++i) {
+        assert(shm_log_append(&rw, lvls[i], msgs[i]) == 0);
+    }
+
+    assert(shm_read_logs_recent(&ro, buf, 3) == 3U);
+    assert(buf[0].seq == 3U && buf[0].level == IPC_LOG_WARN && strcmp(buf[0].msg, "wrn-3") == 0);
+    assert(buf[1].seq == 4U && buf[1].level == IPC_LOG_ERROR && strcmp(buf[1].msg, "err-4") == 0);
+    assert(buf[2].seq == 5U && buf[2].level == IPC_LOG_FATAL && strcmp(buf[2].msg, "ftl-5") == 0);
+
+    assert(shm_read_logs_recent(&ro, buf, 10) == 5U);
+    for (size_t i = 0; i < 5; ++i) {
+        assert(buf[i].seq == (uint32_t)(i + 1U));
+        assert(buf[i].level == lvls[i]);
+        assert(strcmp(buf[i].msg, msgs[i]) == 0);
+    }
+
+    /* 3. Ring wrap-around: total 5 + 532 = 537 entries (cap = 512) */
+    char msg[64];
+    const uint32_t target_total = IPC_LOG_RING_CAPACITY + 25U;
+    for (uint32_t seq = 6U; seq <= target_total; ++seq) {
+        snprintf(msg, sizeof(msg), "wrap-msg-%u", seq);
+        assert(shm_log_append(&rw, IPC_LOG_INFO, msg) == 0);
+    }
+
+    assert(shm_read_logs_recent(&ro, buf, 5) == 5U);
+    for (size_t i = 0; i < 5; ++i) {
+        uint32_t expect_seq = target_total - 4U + (uint32_t)i;
+        snprintf(msg, sizeof(msg), "wrap-msg-%u", expect_seq);
+        assert(buf[i].seq == expect_seq && strcmp(buf[i].msg, msg) == 0);
+    }
+
+    assert(shm_read_logs_recent(&ro, buf, IPC_LOG_RING_CAPACITY) == (size_t)IPC_LOG_RING_CAPACITY);
+    assert(buf[0].seq == 26U && strcmp(buf[0].msg, "wrap-msg-26") == 0);
+    assert(buf[IPC_LOG_RING_CAPACITY - 1U].seq == target_total);
+    for (size_t i = 1; i < IPC_LOG_RING_CAPACITY; ++i) {
+        assert(buf[i].seq == buf[i - 1U].seq + 1U);
+    }
+
+    /* 4. Torn odd slot & CRC-corrupted slot skipped safely via PROT_READ handle */
+    uint64_t seq_odd = target_total - 2U; /* 535 */
+    uint64_t seq_crc = target_total - 1U; /* 536 */
+    IpcLogEntry* e_odd = &rw.region->log_ring.entries[(seq_odd - 1ULL) & (IPC_LOG_RING_CAPACITY - 1U)];
+    IpcLogEntry* e_crc = &rw.region->log_ring.entries[(seq_crc - 1ULL) & (IPC_LOG_RING_CAPACITY - 1U)];
+    ipc_atomic_store_rel_u64(&e_odd->slot_seq, (seq_odd << 1) - 1ULL);
+    e_crc->crc32 ^= 0x5A5A5A5AU;
+
+    assert(shm_read_logs_recent(&ro, buf, 5) == 3U);
+    assert(buf[0].seq == 533U);
+    assert(buf[1].seq == 534U);
+    assert(buf[2].seq == 537U);
+
+    shm_bus_close(&ro);
+    shm_bus_close(&rw);
+    shm_unlink(name);
+    printf("[PASS] test_log_ring_read_recent_and_wrap\n");
+}
+
 int main(void) {
     test_four_rings_roundtrip();
     test_reconnect_seq_continuation();
@@ -480,6 +561,7 @@ int main(void) {
     test_spmc_stress_tsan();
     test_ota_state_and_rollback();
     test_blackbox_quota_and_contents();
-    printf("[ALL PASS] 8/8 tests succeeded\n");
+    test_log_ring_read_recent_and_wrap();
+    printf("[ALL PASS] 9/9 tests succeeded\n");
     return 0;
 }

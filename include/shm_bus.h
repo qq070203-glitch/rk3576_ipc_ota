@@ -56,6 +56,8 @@ int shm_read_alarm_at(const ShmBusHandle* h, uint64_t seq_1based, IpcAlarmEvent*
  * fault_worker) may call shm_log_append(). edge_daemon is strictly read-only and
  * MUST log its own operational events via stderr/syslog/journald. */
 int    shm_log_append(ShmBusHandle* h, uint32_t level, const char* msg);
+int    shm_read_log_at(const ShmBusHandle* h, uint64_t seq_1based, IpcLogPayload* out);
+size_t shm_read_logs_recent(const ShmBusHandle* h, IpcLogPayload* out_entries, size_t max_entries);
 size_t shm_log_dump_last_ns(const ShmBusHandle* h, uint64_t window_ns, const char* out_path);
 size_t shm_alarm_dump_recent(const ShmBusHandle* h, const char* out_path);
 

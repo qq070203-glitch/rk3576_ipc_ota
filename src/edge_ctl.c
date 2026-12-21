@@ -34,6 +34,17 @@ static const char* audio_mode_name(uint32_t m) {
     }
 }
 
+static const char* log_level_name(uint32_t lvl) {
+    switch (lvl) {
+        case IPC_LOG_DEBUG: return "DEBUG";
+        case IPC_LOG_INFO:  return "INFO";
+        case IPC_LOG_WARN:  return "WARN";
+        case IPC_LOG_ERROR: return "ERROR";
+        case IPC_LOG_FATAL: return "FATAL";
+        default:            return "UNKNOWN";
+    }
+}
+
 static int cmd_status(const char* shm_name, int once, int interval_ms) {
     ShmBusHandle shm;
     /* STRICTLY read-only attach (O_RDONLY + PROT_READ), ABI v2.0 validated on map */
@@ -134,6 +145,58 @@ static int cmd_status(const char* shm_name, int once, int interval_ms) {
     return 0;
 }
 
+static int cmd_logs(const char* shm_name, int limit) {
+    if (limit <= 0) {
+        fprintf(stderr, "[edge_ctl] ERROR: --limit must be a positive integer (got %d)\n", limit);
+        return 1;
+    }
+
+    ShmBusHandle shm;
+    /* STRICTLY read-only attach (O_RDONLY + PROT_READ), ABI v2.0 validated on map */
+    if (shm_bus_open_attach(&shm, shm_name, 1) != 0) {
+        fprintf(stderr, "[edge_ctl] ERROR: cannot attach read-only to SHM '%s'\n", shm_name);
+        return 1;
+    }
+
+    size_t fetch = ((size_t)limit > IPC_LOG_RING_CAPACITY) ? (size_t)IPC_LOG_RING_CAPACITY : (size_t)limit;
+    IpcLogPayload* entries = (IpcLogPayload*)calloc(fetch, sizeof(IpcLogPayload));
+    if (!entries) {
+        fprintf(stderr, "[edge_ctl] ERROR: out of memory allocating log buffer (%zu entries)\n", fetch);
+        shm_bus_close(&shm);
+        return 1;
+    }
+
+    uint64_t wseq = ipc_atomic_load_acq_u64(&shm.region->log_ring.write_seq);
+    size_t n = shm_read_logs_recent(&shm, entries, fetch);
+
+    printf("==================================================================\n");
+    printf("  RK3576 Edge Vision Log Ring (edge_ctl logs · READ-ONLY)\n");
+    printf("  SHM: %s | ABI: 0x%08x | WriteSeq: %lu | Showing: %zu (limit=%d cap=%u) | DirtyDrops: %lu | CrcMismatch: %lu\n",
+           shm_name, shm.region->header.abi_version,
+           (unsigned long)wseq, n, limit, IPC_LOG_RING_CAPACITY,
+           (unsigned long)ipc_atomic_load_acq_u64(&shm.region->dirty_read_drop_count),
+           (unsigned long)ipc_atomic_load_acq_u64(&shm.region->crc_mismatch_count));
+    printf("==================================================================\n");
+
+    if (n == 0U) {
+        printf("  [NO LOG ENTRIES YET]\n");
+    } else {
+        for (size_t i = 0; i < n; ++i) {
+            printf("[#%u] [%-5s] ts=%lu ns | %s\n",
+                   entries[i].seq,
+                   log_level_name(entries[i].level),
+                   (unsigned long)entries[i].timestamp_mono_ns,
+                   entries[i].msg);
+        }
+    }
+    printf("==================================================================\n");
+    fflush(stdout);
+
+    free(entries);
+    shm_bus_close(&shm);
+    return 0;
+}
+
 static int cmd_ota_status(const char* state_dir) {
     OtaStateRecord rec;
     if (ota_state_load(state_dir, &rec) != 0) {
@@ -159,6 +222,7 @@ int main(int argc, char** argv) {
     if (argc < 2) {
         printf("Usage:\n");
         printf("  %s status [--shm name] [--once] [--interval-ms ms]\n", argv[0]);
+        printf("  %s logs [--shm name] [--limit N | -n N]\n", argv[0]);
         printf("  %s ota-status --state-dir dir\n", argv[0]);
         return 0;
     }
@@ -173,6 +237,29 @@ int main(int argc, char** argv) {
             else if (strcmp(argv[i], "--interval-ms") == 0 && i + 1 < argc) interval_ms = atoi(argv[++i]);
         }
         return cmd_status(shm_name, once, interval_ms);
+    }
+
+    if (strcmp(argv[1], "logs") == 0) {
+        const char* shm_name = IPC_SHM_NAME_DEFAULT;
+        int limit = 20;
+        for (int i = 2; i < argc; ++i) {
+            if (strcmp(argv[i], "--shm") == 0 && i + 1 < argc) {
+                shm_name = argv[++i];
+            } else if (strcmp(argv[i], "--limit") == 0 || strcmp(argv[i], "-n") == 0) {
+                if (i + 1 >= argc) {
+                    fprintf(stderr, "[edge_ctl] ERROR: %s requires a positive integer argument\n", argv[i]);
+                    return 1;
+                }
+                char* endp = NULL;
+                long v = strtol(argv[++i], &endp, 10);
+                if (!endp || *endp != '\0' || v <= 0 || v > 1000000L) {
+                    fprintf(stderr, "[edge_ctl] ERROR: invalid limit '%s'\n", argv[i]);
+                    return 1;
+                }
+                limit = (int)v;
+            }
+        }
+        return cmd_logs(shm_name, limit);
     }
 
     if (strcmp(argv[1], "ota-status") == 0) {
