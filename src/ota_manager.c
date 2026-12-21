@@ -150,17 +150,20 @@ int ota_state_load(const char* state_dir, OtaStateRecord* out) {
 
     if (va && vb) {
         *out = (a.generation >= b.generation) ? a : b;
+        if (out->trial_window_sec == 0U) out->trial_window_sec = OTA_DEFAULT_TRIAL_SEC;
         return 0;
     }
     if (va && !vb) {
         fprintf(stderr, "[ota] WARN: ota_state.b.bin invalid/corrupt; auto-repairing from copy A\n");
         *out = a;
+        if (out->trial_window_sec == 0U) out->trial_window_sec = OTA_DEFAULT_TRIAL_SEC;
         write_single_copy(state_dir, "ota_state.b.bin", &a);
         return 0;
     }
     if (!va && vb) {
         fprintf(stderr, "[ota] WARN: ota_state.a.bin invalid/corrupt; auto-repairing from copy B\n");
         *out = b;
+        if (out->trial_window_sec == 0U) out->trial_window_sec = OTA_DEFAULT_TRIAL_SEC;
         write_single_copy(state_dir, "ota_state.a.bin", &b);
         return 0;
     }
@@ -427,16 +430,18 @@ int ota_save_rollback_incident(const char* incidents_dir, const OtaStateRecord* 
     for (size_t i = 0; i < sample_count; ++i) {
         const OtaKpiSample* s = &samples[i];
         fprintf(fp,
-                "    {\"ts_ns\": %lu, \"seq\": %lu, \"fps\": %.2f, \"bitrate_kbps\": %u, "
-                "\"e2e_p99_us\": %u, \"npu_err\": %lu, \"vm_rss_kb\": %u, \"open_fds\": %u, "
-                "\"soc_temp_c\": %.1f, \"rtcp_loss_pct\": %.2f, \"fsm_state\": %u, "
-                "\"mutex_timeouts\": %lu, \"dirty_rollbacks\": %lu}%s\n",
+                "    {\"ts_ns\": %lu, \"seq\": %lu, \"fps\": %.2f, \"stream_fps\": %.2f, "
+                "\"bitrate_kbps\": %u, \"e2e_p99_us\": %u, \"npu_err\": %lu, "
+                "\"audio_xrun\": %lu, \"av_sync_ms\": %.2f, \"vm_rss_kb\": %u, "
+                "\"open_fds\": %u, \"soc_temp_c\": %.1f, \"fsm_state\": %u, "
+                "\"dirty_read_drops\": %lu, \"crc_mismatches\": %lu}%s\n",
                 (unsigned long)s->timestamp_mono_ns, (unsigned long)s->seq,
-                s->fps, s->bitrate_kbps, s->e2e_p99_us,
-                (unsigned long)s->npu_infer_err_count, s->vm_rss_kb, s->open_fds,
-                s->soc_temp_c, s->rtcp_loss_pct, s->fsm_state,
-                (unsigned long)s->mutex_timeout_count,
-                (unsigned long)s->dirty_rollback_count,
+                s->fps, s->stream_fps, s->bitrate_kbps, s->e2e_p99_us,
+                (unsigned long)s->npu_infer_err_count,
+                (unsigned long)s->audio_xrun_count, s->av_sync_offset_ms,
+                s->vm_rss_kb, s->open_fds, s->soc_temp_c, s->fsm_state,
+                (unsigned long)s->dirty_read_drop_count,
+                (unsigned long)s->crc_mismatch_count,
                 (i + 1 < sample_count) ? "," : "");
     }
     fprintf(fp, "  ]\n");

@@ -7,6 +7,7 @@
 #include <string.h>
 #include <unistd.h>
 
+/* Simulated single-writer worker for standalone rk3576_ipc_ota testing. */
 static volatile sig_atomic_t g_term = 0;
 static void on_term(int sig) {
     (void)sig;
@@ -33,37 +34,51 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    uint64_t start_ns = shm_mono_ns();
+
     if (strcmp(mode, "seed") == 0) {
         IpcTelemetryPayload p;
         memset(&p, 0, sizeof(p));
         p.seq = seed_seq;
-        p.timestamp_mono_ns = shm_mono_ns();
-        p.heartbeat_mono_ns = p.timestamp_mono_ns;
+        p.timestamp_mono_ns = start_ns;
+        p.heartbeat_mono_ns = start_ns;
+        p.process_start_mono_ns = start_ns;
         p.producer_pid = (uint32_t)getpid();
-        p.width = 1920; p.height = 1080; p.fps = 25.0f;
+        p.pipeline_ready = 1U;
+        p.width = 1920; p.height = 1080;
+        p.fps = 25.0f; p.stream_fps = 25.0f;
         p.bitrate_kbps = 2400; p.target_bitrate_kbps = 2400;
         p.gop_len = 25;
         p.roi_count = 2;
         p.fsm_state = IPC_FSM_ACTIVE;
-        shm_write_telemetry(&shm, &p, 500);
-        shm_log_append(&shm, IPC_LOG_INFO, "seed telemetry committed");
+        shm_write_telemetry(&shm, &p);
+
+        IpcAlarmEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.event_id = seed_seq;
+        ev.trigger_mono_ns = start_ns;
+        ev.event_type = IPC_ALARM_ROI_INTRUSION;
+        ev.record_state = IPC_ALARM_REC_COMMITTED;
+        ev.track_id = 7;
+        ev.roi_box[0] = 100; ev.roi_box[1] = 120; ev.roi_box[2] = 200; ev.roi_box[3] = 240;
+        ev.confidence = 0.92f;
+        snprintf(ev.prerecord_file, sizeof(ev.prerecord_file), "alarm_%lu.ts", (unsigned long)seed_seq);
+        shm_write_alarm(&shm, &ev);
+
+        shm_log_append(&shm, IPC_LOG_INFO, "seed telemetry & alarm committed");
         shm_bus_close(&shm);
         return 0;
     }
 
     if (strcmp(mode, "half-write-sleep") == 0) {
-        /* Acquire robust mutex, write HALF a slot (DIRTY magic + corrupted payload),
-         * then wait to be killed with SIGKILL while holding the lock. */
-        int lrc = shm_lock_robust_timed(&shm.region->telemetry_mutex, 500, shm.region, 0);
-        if (lrc != SHM_LOCK_OK && lrc != SHM_LOCK_RECOVERED) {
-            shm_bus_close(&shm);
-            return 3;
-        }
-        uint32_t cur = ipc_atomic_load_acq_u32(&shm.region->active_telemetry_idx) & 1U;
-        uint32_t nxt = cur ^ 1U;
-        IpcTelemetrySlot* slot = &shm.region->telemetry_slots[nxt];
-        ipc_atomic_store_rel_u32(&slot->commit_magic, IPC_COMMIT_MAGIC_DIRTY);
-        slot->payload.seq = 999999; /* intentionally partial / uncommitted */
+        /* Write an uncommitted ODD slot_seq + partial payload + bad CRC into the NEXT slot
+         * WITHOUT advancing write_seq, then wait to be killed with SIGKILL. */
+        uint64_t next_seq = ipc_atomic_load_rlx_u64(&shm.region->telemetry_ring.write_seq) + 1ULL;
+        uint32_t idx = (uint32_t)((next_seq - 1ULL) & (uint64_t)(IPC_TELEMETRY_RING_CAPACITY - 1U));
+        IpcTelemetrySlot* slot = &shm.region->telemetry_ring.slots[idx];
+        ipc_atomic_store_rlx_u64(&slot->slot_seq, (next_seq << 1) - 1ULL);
+        ipc_atomic_thread_fence_rel();
+        slot->payload.seq = 999999ULL; /* intentionally partial / uncommitted */
         slot->crc32 = 0xBAD0BAD0U;
         shm_log_append(&shm, IPC_LOG_WARN, "half-write in progress; ready for SIGKILL");
         printf("READY_DIRTY\n");
@@ -71,40 +86,28 @@ int main(int argc, char** argv) {
         for (;;) sleep(10);
     }
 
-    if (strcmp(mode, "lock-hang") == 0) {
-        shm_log_append(&shm, IPC_LOG_WARN, "worker entering lock-hang loop");
-        /* Write fake TS bytes into SHM prerecord ring so Blackbox captures video too */
-        IpcPrerecordRing* ring = &shm.region->prerecord_ring;
-        ring->capacity = IPC_PRERECORD_CAPACITY;
-        for (uint32_t i = 0; i < 376; ++i) {
-            ring->data[i] = (i % 188 == 0) ? 0x47 : 0x5A;
-        }
-        ipc_atomic_store_rel_u64(&ring->write_seq, 376ULL);
-        ipc_atomic_store_rel_u32(&ring->valid_bytes, 376U);
-
-        int lrc = shm_lock_robust_timed(&shm.region->telemetry_mutex, 500, shm.region, 0);
-        if (lrc == SHM_LOCK_OK || lrc == SHM_LOCK_RECOVERED) {
-            printf("LOCK_HELD\n");
-            fflush(stdout);
-            for (;;) {
-                /* Infinite loop holding telemetry_mutex */
-            }
-        }
-        shm_bus_close(&shm);
-        return 4;
-    }
-
-    if (strcmp(mode, "recover") == 0) {
-        int lrc = shm_lock_robust_timed(&shm.region->telemetry_mutex, 500, shm.region, 0);
-        if (lrc == SHM_LOCK_OK || lrc == SHM_LOCK_RECOVERED) {
-            shm_unlock_robust(&shm.region->telemetry_mutex);
-            printf("LOCK_RESULT=%d ROLLBACKS=%lu\n",
-                   lrc, (unsigned long)ipc_atomic_load_acq_u64(&shm.region->dirty_rollback_count));
-            shm_bus_close(&shm);
-            return 0;
+    if (strcmp(mode, "hang-fps-zero") == 0) {
+        /* Simulate business hang: pipeline_ready=1 but FPS stays 0.0. */
+        signal(SIGTERM, on_term);
+        shm_log_append(&shm, IPC_LOG_WARN, "worker entering FPS==0 business hang");
+        uint64_t seq = 1;
+        while (!g_term) {
+            uint64_t now = shm_mono_ns();
+            IpcTelemetryPayload p;
+            memset(&p, 0, sizeof(p));
+            p.seq = seq++;
+            p.timestamp_mono_ns = now;
+            p.heartbeat_mono_ns = now;
+            p.process_start_mono_ns = start_ns;
+            p.producer_pid = (uint32_t)getpid();
+            p.pipeline_ready = 1U;
+            p.fps = 0.0f;
+            p.stream_fps = 0.0f;
+            shm_write_telemetry(&shm, &p);
+            usleep(200000);
         }
         shm_bus_close(&shm);
-        return 5;
+        return 0;
     }
 
     if (strcmp(mode, "sigterm-graceful") == 0) {
@@ -127,15 +130,19 @@ int main(int argc, char** argv) {
 
     /* normal mode */
     for (int i = 0; i < 50; ++i) {
+        uint64_t now = shm_mono_ns();
         IpcTelemetryPayload p;
         memset(&p, 0, sizeof(p));
         p.seq = (uint64_t)(i + 1);
-        p.timestamp_mono_ns = shm_mono_ns();
-        p.heartbeat_mono_ns = p.timestamp_mono_ns;
+        p.timestamp_mono_ns = now;
+        p.heartbeat_mono_ns = now;
+        p.process_start_mono_ns = start_ns;
         p.producer_pid = (uint32_t)getpid();
-        p.width = 1920; p.height = 1080; p.fps = 25.0f;
+        p.pipeline_ready = 1U;
+        p.width = 1920; p.height = 1080;
+        p.fps = 25.0f; p.stream_fps = 25.0f;
         p.bitrate_kbps = 3200; p.target_bitrate_kbps = 3200;
-        shm_write_telemetry(&shm, &p, 500);
+        shm_write_telemetry(&shm, &p);
         usleep(100000);
     }
     shm_bus_close(&shm);

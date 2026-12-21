@@ -36,7 +36,7 @@ static const char* audio_mode_name(uint32_t m) {
 
 static int cmd_status(const char* shm_name, int once, int interval_ms) {
     ShmBusHandle shm;
-    /* STRICTLY read-only attach (O_RDONLY + PROT_READ), ABI validated on map */
+    /* STRICTLY read-only attach (O_RDONLY + PROT_READ), ABI v2.0 validated on map */
     if (shm_bus_open_attach(&shm, shm_name, 1) != 0) {
         fprintf(stderr, "[edge_ctl] ERROR: cannot attach read-only to SHM '%s'\n", shm_name);
         return 1;
@@ -45,10 +45,13 @@ static int cmd_status(const char* shm_name, int once, int interval_ms) {
     for (;;) {
         IpcTelemetryPayload tel;
         IpcControlPayload ctrl;
+        IpcAlarmEvent alarm;
         memset(&tel, 0, sizeof(tel));
         memset(&ctrl, 0, sizeof(ctrl));
+        memset(&alarm, 0, sizeof(alarm));
         int has_tel = (shm_read_telemetry_ro(&shm, &tel) == 0);
         int has_ctrl = (shm_read_control_ro(&shm, &ctrl) == 0);
+        int has_alarm = (shm_read_alarm_latest(&shm, &alarm) == 0);
         uint64_t now = shm_mono_ns();
 
         if (!once) {
@@ -56,26 +59,28 @@ static int cmd_status(const char* shm_name, int once, int interval_ms) {
         }
         printf("==================================================================\n");
         printf("  RK3576 Edge Vision & OTA Monitor (edge_ctl status · READ-ONLY)\n");
-        printf("  SHM: %s | ABI: 0x%08x | Rollbacks: %lu | LockTimeouts: %lu\n",
+        printf("  SHM: %s | ABI: 0x%08x | DirtyDrops: %lu | CrcMismatch: %lu\n",
                shm_name, shm.region->header.abi_version,
-               (unsigned long)ipc_atomic_load_acq_u64(&shm.region->dirty_rollback_count),
-               (unsigned long)ipc_atomic_load_acq_u64(&shm.region->mutex_timeout_count));
+               (unsigned long)ipc_atomic_load_acq_u64(&shm.region->dirty_read_drop_count),
+               (unsigned long)ipc_atomic_load_acq_u64(&shm.region->crc_mismatch_count));
         printf("==================================================================\n");
 
         if (has_tel) {
             uint64_t hb_age_ms = (now >= tel.heartbeat_mono_ns)
                                      ? (now - tel.heartbeat_mono_ns) / 1000000ULL
                                      : 0ULL;
-            printf("Video      : %ux%u %s @ %.1f FPS | Bitrate: %u/%u kbps | GOP: %u | IDR: %lu\n",
+            printf("Video      : %ux%u %s @ %.1f/%.1f FPS (cap/str) | Ready=%u | Bitrate: %u/%u kbps | GOP: %u | IDR: %lu\n",
                    tel.width, tel.height, tel.codec_type ? "H.265" : "H.264",
-                   tel.fps, tel.bitrate_kbps, tel.target_bitrate_kbps,
+                   tel.fps, tel.stream_fps, tel.pipeline_ready,
+                   tel.bitrate_kbps, tel.target_bitrate_kbps,
                    tel.gop_len, (unsigned long)tel.idr_count);
             printf("Seq/HB     : seq=%lu | pid=%u | heartbeat_age=%lu ms | Temp: %.1f C\n",
                    (unsigned long)tel.seq, tel.producer_pid,
                    (unsigned long)hb_age_ms, tel.soc_temp_c);
-            printf("5-Node Lat : Cap=%uus Pre=%uus Enc=%uus NPU=%uus Str=%uus | E2E P50/P95/P99=%u/%u/%u us\n",
+            printf("5-Node Lat : Cap=%uus Pre=%uus Enc=%uus NPU=%uus(P99=%u) Str=%uus | E2E P50/P95/P99=%u/%u/%u us\n",
                    tel.lat_capture.last_us, tel.lat_preprocess.last_us,
-                   tel.lat_encode.last_us, tel.lat_npu.last_us, tel.lat_stream.last_us,
+                   tel.lat_encode.last_us, tel.lat_npu.last_us, tel.lat_npu.p99_us,
+                   tel.lat_stream.last_us,
                    tel.e2e_p50_us, tel.e2e_p95_us, tel.e2e_p99_us);
             printf("AI / ROI   : NPU=%s (ok=%lu err=%lu drop=%lu) | Tracks=%u | ROI=%u | FSM=%s\n",
                    tel.npu_enabled ? "ON" : "OFF",
@@ -83,12 +88,11 @@ static int cmd_status(const char* shm_name, int once, int interval_ms) {
                    (unsigned long)tel.npu_infer_err_count,
                    (unsigned long)tel.npu_dropped_frames,
                    tel.track_count, tel.roi_count, fsm_name(tel.fsm_state));
-            printf("Weak Net   : RTCP loss=%.1f%% | jitter=%.1f ms | rtt=%.1f ms\n",
-                   tel.rtcp_loss_pct, tel.rtcp_jitter_ms, tel.rtcp_rtt_ms);
-            printf("Rec/Audio  : RecQ=%u drop=%lu seg=%u | Audio=%s xrun=%lu\n",
+            printf("Rec/Audio  : RecQ=%u drop=%lu seg=%u | Audio=%s xrun=%lu av_sync=%.1fms | UDP JB jit=%.1fms loss=%.1f%%\n",
                    tel.rec_queue_depth, (unsigned long)tel.rec_dropped_frames,
                    tel.rec_active_segment, audio_mode_name(tel.audio_mode),
-                   (unsigned long)tel.audio_xrun_count);
+                   (unsigned long)tel.audio_xrun_count, tel.av_sync_offset_ms,
+                   tel.audio_udp_jitter_ms, tel.audio_udp_loss_pct);
             printf("Resources  : VmRSS=%u KB | OpenFDs=%u | SelfTest=%s(%s)\n",
                    tel.vm_rss_kb, tel.open_fds,
                    tel.self_test_active ? "ON" : "OFF",
@@ -97,12 +101,21 @@ static int cmd_status(const char* shm_name, int once, int interval_ms) {
             printf("Telemetry  : [NO VALID SLOT YET]\n");
         }
 
+        if (has_alarm) {
+            printf("Last Alarm : id=%lu type=%u rec=%u track=%u cls=%u roi=[%d,%d,%d,%d] file=%s\n",
+                   (unsigned long)alarm.event_id, alarm.event_type, alarm.record_state,
+                   alarm.track_id, alarm.class_id,
+                   alarm.roi_box[0], alarm.roi_box[1], alarm.roi_box[2], alarm.roi_box[3],
+                   alarm.prerecord_file[0] ? alarm.prerecord_file : "-");
+        }
+
         if (has_ctrl) {
-            printf("OTA Slot   : slot_%c | State=%s | Ver=%s | TrialFails=%u | Rem=%us | Blacklist=%s\n",
+            printf("OTA Slot   : slot_%c | State=%s | Ver=%s | TrialFails=%u | Win=%us Rem=%us | Blacklist=%s\n",
                    ctrl.ota_active_slot == IPC_OTA_SLOT_A ? 'a' : 'b',
                    ota_state_name(ctrl.ota_state),
                    ctrl.ota_version[0] ? ctrl.ota_version : "-",
-                   ctrl.ota_trial_failures, ctrl.ota_trial_remaining_sec,
+                   ctrl.ota_trial_failures, ctrl.ota_trial_window_sec,
+                   ctrl.ota_trial_remaining_sec,
                    ctrl.ota_blacklisted_version[0] ? ctrl.ota_blacklisted_version : "none");
             printf("Daemon     : pid=%u | WDT=%s | Restarts=%lu | Blackbox=%lu\n",
                    ctrl.daemon_pid, ctrl.watchdog_enabled ? "ON" : "OFF",
@@ -132,6 +145,7 @@ static int cmd_ota_status(const char* state_dir) {
     printf("Generation      : %lu\n", (unsigned long)rec.generation);
     printf("Slot A Version  : %s\n", rec.slot_version[0]);
     printf("Slot B Version  : %s\n", rec.slot_version[1]);
+    printf("Trial Window    : %u s\n", rec.trial_window_sec);
     printf("Trial Failures  : %u / %u\n", rec.trial_failures, rec.max_trial_failures);
     printf("Blacklist (%u)  :", rec.blacklist_count);
     for (uint32_t i = 0; i < rec.blacklist_count && i < OTA_MAX_BLACKLIST; ++i) {

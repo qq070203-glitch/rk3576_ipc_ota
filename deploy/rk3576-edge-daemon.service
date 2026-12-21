@@ -14,8 +14,9 @@ ExecStart=/opt/edge/bin/edge_daemon \
     --blackbox-dir /var/lib/edge/blackbox \
     --incidents-dir /var/lib/edge/incidents \
     --wdt-dev /dev/watchdog \
-    --lock-timeout-ms 500 \
-    --trial-window-sec 60 \
+    --trial-window-sec 30 \
+    --warmup-sec 10 \
+    --hang-sec 5 \
     --grace-ms 3000
 Restart=always
 RestartSec=2

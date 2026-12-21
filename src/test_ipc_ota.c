@@ -1,0 +1,485 @@
+#define _GNU_SOURCE
+#include "blackbox.h"
+#include "ota_manager.h"
+#include "sha256.h"
+#include "shm_bus.h"
+
+#include <assert.h>
+#include <dirent.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/eventfd.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static void make_shm_name(char* buf, size_t len, const char* tag) {
+    snprintf(buf, len, "/rk3576_ut_%ld_%s", (long)getpid(), tag);
+}
+
+static void assert_file_exists(const char* path) {
+    struct stat st;
+    assert(stat(path, &st) == 0);
+}
+
+static void assert_file_absent(const char* path) {
+    struct stat st;
+    assert(stat(path, &st) != 0 && errno == ENOENT);
+}
+
+static int count_crash_bundles(const char* dir_path) {
+    DIR* d = opendir(dir_path);
+    if (!d) return 0;
+    int count = 0;
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strncmp(ent->d_name, "crash_", 6) == 0) ++count;
+    }
+    closedir(d);
+    return count;
+}
+
+/* Test 1: ABI v2.0 round-trip across all 4 lock-free SPMC rings + dumps. */
+static void test_four_rings_roundtrip(void) {
+    char name[64];
+    make_shm_name(name, sizeof(name), "t1");
+    shm_unlink(name);
+
+    ShmBusHandle rw, ro;
+    assert(shm_bus_open_create(&rw, name) == 0);
+    assert(shm_bus_open_attach(&ro, name, 1) == 0);
+    assert(ro.region->header.abi_version == IPC_SHM_ABI_VERSION);
+    assert(ro.region->header.struct_size == sizeof(IpcShmRegion));
+
+    IpcTelemetryPayload tel_in, tel_out;
+    memset(&tel_in, 0, sizeof(tel_in));
+    tel_in.seq = 123;
+    tel_in.timestamp_mono_ns = shm_mono_ns();
+    tel_in.heartbeat_mono_ns = tel_in.timestamp_mono_ns;
+    tel_in.process_start_mono_ns = tel_in.timestamp_mono_ns;
+    tel_in.producer_pid = 4242;
+    tel_in.pipeline_ready = 1U;
+    tel_in.fps = 30.0f;
+    tel_in.stream_fps = 29.5f;
+    tel_in.lat_npu.p99_us = 18500;
+    tel_in.audio_xrun_count = 2;
+    tel_in.av_sync_offset_ms = 12.5f;
+    tel_in.audio_udp_jitter_ms = 4.2f;
+    tel_in.audio_udp_loss_pct = 0.5f;
+    tel_in.rec_queue_depth = 3;
+    assert(shm_write_telemetry(&rw, &tel_in) == 0);
+    assert(shm_read_telemetry_ro(&ro, &tel_out) == 0);
+    assert(tel_out.seq == 123 && tel_out.pipeline_ready == 1U);
+    assert(tel_out.lat_npu.p99_us == 18500 && tel_out.audio_xrun_count == 2);
+    assert(tel_out.stream_fps == 29.5f && tel_out.av_sync_offset_ms == 12.5f);
+
+    IpcControlPayload ctrl_in, ctrl_out;
+    memset(&ctrl_in, 0, sizeof(ctrl_in));
+    ctrl_in.command_seq = 7;
+    ctrl_in.ota_active_slot = IPC_OTA_SLOT_B;
+    ctrl_in.ota_state = IPC_OTA_TRIAL;
+    ctrl_in.ota_trial_window_sec = IPC_OTA_TRIAL_WINDOW_SEC;
+    ctrl_in.ota_trial_start_mono_ns = shm_mono_ns();
+    ctrl_in.ota_trial_remaining_sec = 25;
+    strncpy(ctrl_in.ota_version, "2.0.0", IPC_OTA_VERSION_MAX - 1);
+    assert(shm_write_control(&rw, &ctrl_in) == 0);
+    assert(shm_read_control_ro(&ro, &ctrl_out) == 0);
+    assert(ctrl_out.ota_trial_window_sec == 30U && strcmp(ctrl_out.ota_version, "2.0.0") == 0);
+
+    IpcAlarmEvent al_in, al_out;
+    memset(&al_in, 0, sizeof(al_in));
+    al_in.event_id = 99;
+    al_in.trigger_mono_ns = shm_mono_ns();
+    al_in.event_type = IPC_ALARM_LOITERING;
+    al_in.record_state = IPC_ALARM_REC_COMMITTED;
+    al_in.track_id = 5;
+    al_in.confidence = 0.88f;
+    strncpy(al_in.prerecord_file, "clip_0099.ts", IPC_ALARM_FILE_MAX - 1);
+    assert(shm_write_alarm(&rw, &al_in) == 0);
+    assert(shm_read_alarm_latest(&ro, &al_out) == 0);
+    assert(al_out.event_id == 99 && strcmp(al_out.prerecord_file, "clip_0099.ts") == 0);
+
+    assert(shm_log_append(&rw, IPC_LOG_INFO, "hello lock-free log") == 0);
+    char td[] = "/tmp/rk3576_t1_XXXXXX";
+    assert(mkdtemp(td) != NULL);
+    char log_path[128], al_path[128];
+    snprintf(log_path, sizeof(log_path), "%s/logs.txt", td);
+    snprintf(al_path, sizeof(al_path), "%s/alarms.txt", td);
+    assert(shm_log_dump_last_ns(&ro, 5000000000ULL, log_path) == 1);
+    assert(shm_alarm_dump_recent(&ro, al_path) == 1);
+    unlink(log_path);
+    unlink(al_path);
+    rmdir(td);
+
+    shm_bus_close(&ro);
+    shm_bus_close(&rw);
+    shm_unlink(name);
+    printf("[PASS] test_four_rings_roundtrip\n");
+}
+
+/* Test 2: Reconnect continues write_seq monotonically without resetting. */
+static void test_reconnect_seq_continuation(void) {
+    char name[64];
+    make_shm_name(name, sizeof(name), "t2");
+    shm_unlink(name);
+
+    ShmBusHandle h;
+    assert(shm_bus_open_create(&h, name) == 0);
+    IpcTelemetryPayload p;
+    memset(&p, 0, sizeof(p));
+    for (uint64_t i = 1; i <= 5; ++i) {
+        p.seq = i;
+        assert(shm_write_telemetry(&h, &p) == 0);
+    }
+    assert(ipc_atomic_load_acq_u64(&h.region->telemetry_ring.write_seq) == 5ULL);
+    shm_bus_close(&h);
+
+    /* Re-open existing SHM; write_seq must NOT reset to 0. */
+    assert(shm_bus_open_create(&h, name) == 0);
+    assert(ipc_atomic_load_acq_u64(&h.region->telemetry_ring.write_seq) == 5ULL);
+    p.seq = 6;
+    assert(shm_write_telemetry(&h, &p) == 0);
+    assert(ipc_atomic_load_acq_u64(&h.region->telemetry_ring.write_seq) == 6ULL);
+    IpcTelemetryPayload out;
+    assert(shm_read_telemetry_ro(&h, &out) == 0 && out.seq == 6ULL);
+
+    shm_bus_close(&h);
+    shm_unlink(name);
+    printf("[PASS] test_reconnect_seq_continuation\n");
+}
+
+/* Test 3: Bounded retries (-EAGAIN), stats counters on RW, no SIGSEGV on RO. */
+static void test_bounded_retries_and_ro_safety(void) {
+    char name[64];
+    make_shm_name(name, sizeof(name), "t3");
+    shm_unlink(name);
+
+    ShmBusHandle rw, ro;
+    assert(shm_bus_open_create(&rw, name) == 0);
+    assert(shm_bus_open_attach(&ro, name, 1) == 0);
+
+    IpcTelemetryPayload p, out;
+    memset(&p, 0, sizeof(p));
+    p.seq = 1;
+    assert(shm_write_telemetry(&rw, &p) == 0);
+
+    /* Force slot[0] to odd slot_seq (simulate torn writer). */
+    IpcTelemetrySlot* s0 = &rw.region->telemetry_ring.slots[0];
+    ipc_atomic_store_rel_u64(&s0->slot_seq, 1ULL);
+    assert(shm_read_telemetry_ro(&rw, &out) == -EAGAIN);
+    assert(ipc_atomic_load_acq_u64(&rw.region->dirty_read_drop_count) == 1ULL);
+    /* RO handle must return -EAGAIN cleanly without attempting to write stats (no SIGSEGV). */
+    assert(shm_read_telemetry_ro(&ro, &out) == -EAGAIN);
+
+    /* Force even slot_seq with corrupted CRC32. */
+    ipc_atomic_store_rel_u64(&s0->slot_seq, 2ULL);
+    s0->crc32 ^= 0x12345678U;
+    assert(shm_read_telemetry_ro(&rw, &out) == -EAGAIN);
+    assert(ipc_atomic_load_acq_u64(&rw.region->crc_mismatch_count) == SHM_BUS_MAX_RETRIES);
+    assert(ipc_atomic_load_acq_u64(&rw.region->dirty_read_drop_count) == 2ULL);
+    assert(shm_read_telemetry_ro(&ro, &out) == -EAGAIN);
+
+    shm_bus_close(&ro);
+    shm_bus_close(&rw);
+    shm_unlink(name);
+    printf("[PASS] test_bounded_retries_and_ro_safety\n");
+}
+
+/* Test 4: Uncommitted odd next-slot leaves last committed frame intact. */
+static void test_half_write_isolation(void) {
+    char name[64];
+    make_shm_name(name, sizeof(name), "t4");
+    shm_unlink(name);
+
+    ShmBusHandle rw, ro;
+    assert(shm_bus_open_create(&rw, name) == 0);
+    assert(shm_bus_open_attach(&ro, name, 1) == 0);
+
+    IpcTelemetryPayload p, out;
+    memset(&p, 0, sizeof(p));
+    p.seq = 777;
+    p.fps = 25.0f;
+    assert(shm_write_telemetry(&rw, &p) == 0);
+
+    /* Simulate producer killed mid-write on next slot (write_seq NOT bumped). */
+    uint64_t next_seq = ipc_atomic_load_rlx_u64(&rw.region->telemetry_ring.write_seq) + 1ULL;
+    uint32_t idx = (uint32_t)((next_seq - 1ULL) & (IPC_TELEMETRY_RING_CAPACITY - 1U));
+    IpcTelemetrySlot* nxt = &rw.region->telemetry_ring.slots[idx];
+    ipc_atomic_store_rlx_u64(&nxt->slot_seq, (next_seq << 1) - 1ULL);
+    ipc_atomic_thread_fence_rel();
+    nxt->payload.seq = 999999ULL;
+    nxt->crc32 = 0xBAD0BAD0U;
+
+    assert(shm_read_telemetry_ro(&ro, &out) == 0);
+    assert(out.seq == 777 && out.fps == 25.0f);
+
+    shm_bus_close(&ro);
+    shm_bus_close(&rw);
+    shm_unlink(name);
+    printf("[PASS] test_half_write_isolation\n");
+}
+
+/* Test 5: eventfd passed once via UDS SCM_RIGHTS + notify/drain. */
+static void test_eventfd_scm_rights(void) {
+    int sp[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sp) == 0);
+
+    int efd_tx = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    assert(efd_tx >= 0);
+    assert(shm_bus_send_fd(sp[0], efd_tx) == 0);
+    int efd_rx = shm_bus_recv_fd(sp[1]);
+    assert(efd_rx >= 0 && efd_rx != efd_tx);
+
+    char name[64];
+    make_shm_name(name, sizeof(name), "t5");
+    shm_unlink(name);
+
+    ShmBusHandle tx, rx;
+    assert(shm_bus_open_create(&tx, name) == 0);
+    assert(shm_bus_open_attach(&rx, name, 1) == 0);
+    assert(shm_bus_attach_eventfd(&tx, efd_tx, 1) == 0);
+    assert(shm_bus_attach_eventfd(&rx, efd_rx, 1) == 0);
+
+    IpcTelemetryPayload p;
+    memset(&p, 0, sizeof(p));
+    p.seq = 1;
+    assert(shm_write_telemetry(&tx, &p) == 0);
+    assert(shm_write_telemetry(&tx, &p) == 0);
+    assert(shm_bus_drain_eventfd(&rx) == 2ULL);
+
+    shm_bus_close(&rx);
+    shm_bus_close(&tx);
+    close(sp[0]);
+    close(sp[1]);
+    shm_unlink(name);
+    printf("[PASS] test_eventfd_scm_rights\n");
+}
+
+/* Test 6: High-concurrency SPMC seqlock stress (1 writer x 20k frames, 3 readers). */
+typedef struct StressCtx {
+    ShmBusHandle* rw;
+    _Atomic int   done;
+    _Atomic uint64_t ok_reads;
+    _Atomic uint64_t eagain_reads;
+} StressCtx;
+
+static void* stress_reader(void* arg) {
+    StressCtx* ctx = (StressCtx*)arg;
+    ShmBusHandle ro;
+    assert(shm_bus_open_attach(&ro, ctx->rw->name, 1) == 0);
+    IpcTelemetryPayload out;
+    uint64_t ok = 0, eagain = 0;
+    while (!atomic_load_explicit(&ctx->done, memory_order_acquire)) {
+        int rc = shm_read_telemetry_ro(&ro, &out);
+        if (rc == 0) {
+            /* Invariant written by producer: idr_count == seq*3, audio_xrun_count == seq+7 */
+            assert(out.idr_count == out.seq * 3ULL);
+            assert(out.audio_xrun_count == out.seq + 7ULL);
+            assert(out.width == 1920U && out.height == 1080U);
+            ++ok;
+        } else if (rc == -EAGAIN) {
+            ++eagain;
+        } else {
+            assert(rc == -ENOENT);
+        }
+    }
+    atomic_fetch_add_explicit(&ctx->ok_reads, ok, memory_order_relaxed);
+    atomic_fetch_add_explicit(&ctx->eagain_reads, eagain, memory_order_relaxed);
+    shm_bus_close(&ro);
+    return NULL;
+}
+
+static void test_spmc_stress_tsan(void) {
+    char name[64];
+    make_shm_name(name, sizeof(name), "t6");
+    shm_unlink(name);
+
+    ShmBusHandle rw;
+    assert(shm_bus_open_create(&rw, name) == 0);
+
+    StressCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.rw = &rw;
+    atomic_store(&ctx.done, 0);
+
+    pthread_t readers[3];
+    for (int i = 0; i < 3; ++i) {
+        assert(pthread_create(&readers[i], NULL, stress_reader, &ctx) == 0);
+    }
+
+    const uint64_t total_frames = 20000ULL;
+    IpcTelemetryPayload p;
+    for (uint64_t s = 1; s <= total_frames; ++s) {
+        memset(&p, 0, sizeof(p));
+        p.seq = s;
+        p.idr_count = s * 3ULL;
+        p.audio_xrun_count = s + 7ULL;
+        p.width = 1920U;
+        p.height = 1080U;
+        p.fps = 25.0f;
+        p.pipeline_ready = 1U;
+        assert(shm_write_telemetry(&rw, &p) == 0);
+    }
+
+    atomic_store_explicit(&ctx.done, 1, memory_order_release);
+    for (int i = 0; i < 3; ++i) {
+        pthread_join(readers[i], NULL);
+    }
+
+    uint64_t ok = atomic_load(&ctx.ok_reads);
+    uint64_t ea = atomic_load(&ctx.eagain_reads);
+    assert(ok > 0ULL);
+    shm_bus_close(&rw);
+    shm_unlink(name);
+    printf("[PASS] test_spmc_stress_tsan (writer=%lu ok_reads=%lu eagain=%lu)\n",
+           (unsigned long)total_frames, (unsigned long)ok, (unsigned long)ea);
+}
+
+/* Test 7: OTA 30s default window, dual-copy repair, staged switch & auto-rollback. */
+static void test_ota_state_and_rollback(void) {
+    assert(OTA_DEFAULT_TRIAL_SEC == 30U);
+    char td[] = "/tmp/rk3576_ota_XXXXXX";
+    assert(mkdtemp(td) != NULL);
+
+    char slots[128], state[128], inc[128], art[128], state_a[160], cur_link[160], link_target[64];
+    snprintf(slots, sizeof(slots), "%s/slots", td);
+    snprintf(state, sizeof(state), "%s/state", td);
+    snprintf(inc, sizeof(inc), "%s/incidents", td);
+    snprintf(art, sizeof(art), "%s/app_v2.bin", td);
+    snprintf(state_a, sizeof(state_a), "%s/ota_state.a.bin", state);
+    snprintf(cur_link, sizeof(cur_link), "%s/current", slots);
+
+    FILE* fp = fopen(art, "wb");
+    assert(fp != NULL);
+    fprintf(fp, "fake-rk3576-app-v2");
+    fclose(fp);
+    char sha[65];
+    assert(sha256_file_hex(art, sha) == 0);
+
+    assert(ota_state_init(slots, state, "1.0.0", "0.0.0") == 0);
+
+    /* Corrupt copy A and ensure auto-repair from copy B. */
+    FILE* bad = fopen(state_a, "wb");
+    assert(bad != NULL);
+    fprintf(bad, "corrupt");
+    fclose(bad);
+    OtaStateRecord rec;
+    assert(ota_state_load(state, &rec) == 0);
+    assert(rec.trial_window_sec == 30U && rec.active_slot == IPC_OTA_SLOT_A);
+
+    /* Stage + commit atomic symlink switch to slot_b. */
+    assert(ota_stage_update(slots, state, "2.0.0-bad", art, sha) == 0);
+    OtaStagedRecord staged;
+    assert(ota_load_staged(state, &staged) == 0);
+    assert(ota_commit_staged(slots, state, &staged, &rec) == 0);
+    ssize_t ln = readlink(cur_link, link_target, sizeof(link_target) - 1);
+    assert(ln > 0);
+    link_target[ln] = '\0';
+    assert(strcmp(link_target, "slot_b") == 0);
+
+    /* 3 failures trigger rollback to slot_a + blacklist + incident JSON. */
+    OtaKpiSample sample;
+    memset(&sample, 0, sizeof(sample));
+    sample.seq = 10;
+    sample.fps = 0.0f;
+    sample.stream_fps = 0.0f;
+    sample.av_sync_offset_ms = 5.0f;
+    assert(ota_on_trial_failure(slots, state, &rec) == 0);
+    assert(ota_on_trial_failure(slots, state, &rec) == 0);
+    assert(ota_save_rollback_incident(inc, &rec, "business_hang_fps_zero", &sample, 1) == 0);
+    assert(ota_on_trial_failure(slots, state, &rec) == 1);
+    assert(rec.active_slot == IPC_OTA_SLOT_A);
+    assert(ota_is_blacklisted(&rec, "2.0.0-bad") == 1);
+    assert(ota_stage_update(slots, state, "2.0.0-bad", art, sha) == -2);
+
+    ln = readlink(cur_link, link_target, sizeof(link_target) - 1);
+    assert(ln > 0);
+    link_target[ln] = '\0';
+    assert(strcmp(link_target, "slot_a") == 0);
+
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", td);
+    assert(system(cmd) == 0);
+    printf("[PASS] test_ota_state_and_rollback\n");
+}
+
+/* Test 8: Lightweight blackbox captures meta/logs/alarms/dmesg, no prerecord, caps at 5. */
+static void test_blackbox_quota_and_contents(void) {
+    char name[64];
+    make_shm_name(name, sizeof(name), "t8");
+    shm_unlink(name);
+    ShmBusHandle rw;
+    assert(shm_bus_open_create(&rw, name) == 0);
+    assert(shm_log_append(&rw, IPC_LOG_ERROR, "last error before crash") == 0);
+
+    IpcAlarmEvent al;
+    memset(&al, 0, sizeof(al));
+    al.event_id = 1;
+    al.event_type = IPC_ALARM_ROI_INTRUSION;
+    strncpy(al.prerecord_file, "a1.ts", IPC_ALARM_FILE_MAX - 1);
+    assert(shm_write_alarm(&rw, &al) == 0);
+
+    char td[] = "/tmp/rk3576_bb_XXXXXX";
+    assert(mkdtemp(td) != NULL);
+
+    for (uint64_t i = 1; i <= 7; ++i) {
+        BlackboxEventInfo info;
+        memset(&info, 0, sizeof(info));
+        info.crash_seq = i;
+        info.child_pid = 1000 + (pid_t)i;
+        info.signal_num = SIGKILL;
+        info.killed_for_hang = 1;
+        info.ota_active_slot = IPC_OTA_SLOT_A;
+        strncpy(info.ota_version, "1.0.0", IPC_OTA_VERSION_MAX - 1);
+        assert(blackbox_capture(td, &rw, &info) == 0);
+    }
+    assert(count_crash_bundles(td) == (int)BLACKBOX_MAX_KEEP);
+
+    /* Inspect latest bundle files. */
+    DIR* d = opendir(td);
+    assert(d != NULL);
+    struct dirent* ent;
+    int checked = 0;
+    while ((ent = readdir(d)) != NULL) {
+        if (strncmp(ent->d_name, "crash_", 6) != 0) continue;
+        char p[512];
+        snprintf(p, sizeof(p), "%s/%s/meta.txt", td, ent->d_name);
+        assert_file_exists(p);
+        snprintf(p, sizeof(p), "%s/%s/shm_logs_last5s.txt", td, ent->d_name);
+        assert_file_exists(p);
+        snprintf(p, sizeof(p), "%s/%s/shm_alarms_recent.txt", td, ent->d_name);
+        assert_file_exists(p);
+        snprintf(p, sizeof(p), "%s/%s/dmesg_tail.txt", td, ent->d_name);
+        assert_file_exists(p);
+        snprintf(p, sizeof(p), "%s/%s/prerecord_last5s.ts", td, ent->d_name);
+        assert_file_absent(p);
+        ++checked;
+    }
+    closedir(d);
+    assert(checked == (int)BLACKBOX_MAX_KEEP);
+
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", td);
+    assert(system(cmd) == 0);
+    shm_bus_close(&rw);
+    shm_unlink(name);
+    printf("[PASS] test_blackbox_quota_and_contents\n");
+}
+
+int main(void) {
+    test_four_rings_roundtrip();
+    test_reconnect_seq_continuation();
+    test_bounded_retries_and_ro_safety();
+    test_half_write_isolation();
+    test_eventfd_scm_rights();
+    test_spmc_stress_tsan();
+    test_ota_state_and_rollback();
+    test_blackbox_quota_and_contents();
+    printf("[ALL PASS] 8/8 tests succeeded\n");
+    return 0;
+}

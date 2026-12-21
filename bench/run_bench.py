@@ -142,7 +142,7 @@ def main():
     try:
         if fault_worker.exists():
             r = run_cmd([str(fault_worker), "--shm", shm_name, "--mode", "seed", "--seed-seq", "42"], repo_dir)
-            r["name"] = "shm_seed_clocklock"
+            r["name"] = "shm_seed_lockfree"
             results.append(r)
         if ota_cli.exists():
             with tempfile.TemporaryDirectory() as td:

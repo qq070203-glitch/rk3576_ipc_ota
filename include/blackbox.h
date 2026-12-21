@@ -4,9 +4,10 @@
 #include "shm_bus.h"
 
 #include <stdint.h>
+#include <sys/types.h>
 
-#define BLACKBOX_MAX_KEEP        5U
-#define BLACKBOX_CORE_MAX_BYTES  (10U * 1024U * 1024U)
+#define BLACKBOX_MAX_KEEP         5U
+#define BLACKBOX_MAX_TOTAL_BYTES  (8U * 1024U * 1024U) /* 8 MB hard disk quota */
 
 typedef struct BlackboxEventInfo {
     uint64_t crash_seq;
@@ -19,11 +20,11 @@ typedef struct BlackboxEventInfo {
     uint32_t vm_rss_kb;
     uint32_t open_fds;
     float    soc_temp_c;
-    const char* core_path; /* Optional; NULL on SIGKILL/OOM */
 } BlackboxEventInfo;
 
-/* Captures meta.txt + SHM last 5s logs + SHM last 5s prerecord video + dmesg tail
- * (works even when SIGKILL/OOM leaves NO core file), keeping latest 5 bundles. */
+/* Lightweight quota-bounded crash blackbox (NO raw Core Dump):
+ * captures meta.txt + SHM last 5s logs + recent alarm events + dmesg tail,
+ * keeping at most BLACKBOX_MAX_KEEP bundles within BLACKBOX_MAX_TOTAL_BYTES. */
 int blackbox_capture(const char* blackbox_dir, const ShmBusHandle* shm,
                      const BlackboxEventInfo* info);
 

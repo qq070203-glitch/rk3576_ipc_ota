@@ -11,16 +11,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/ioctl.h>
+#include <sys/signalfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
-static volatile sig_atomic_t g_stop = 0;
-
-static void on_sig(int sig) {
-    (void)sig;
-    g_stop = 1;
-}
 
 static void read_proc_health(pid_t pid, uint32_t* rss_kb, uint32_t* open_fds, float* temp_c) {
     *rss_kb = 0;
@@ -61,9 +56,11 @@ static void read_proc_health(pid_t pid, uint32_t* rss_kb, uint32_t* open_fds, fl
     }
 }
 
-static pid_t spawn_worker(const char* bin_path, char* const worker_argv[]) {
+static pid_t spawn_worker(const char* bin_path, char* const worker_argv[], const sigset_t* orig_mask) {
     pid_t pid = fork();
     if (pid == 0) {
+        /* Restore default signal mask in child before execv. */
+        sigprocmask(SIG_SETMASK, orig_mask, NULL);
         execv(bin_path, worker_argv);
         fprintf(stderr, "[daemon] ERROR: execv(%s) failed: %s\n", bin_path, strerror(errno));
         _exit(127);
@@ -116,27 +113,43 @@ static size_t collect_kpi_history(const OtaKpiSample ring[OTA_KPI_RING_CAPACITY]
 static void publish_daemon_control(ShmBusHandle* shm, const OtaStateRecord* ota,
                                    uint64_t cmd_seq, uint32_t cmd_code,
                                    uint32_t wdt_enabled, uint64_t restarts,
-                                   uint64_t blackboxes, uint32_t trial_rem_sec,
-                                   uint32_t timeout_ms) {
+                                   uint64_t blackboxes, uint32_t trial_window_sec,
+                                   uint64_t trial_start_mono_ns, uint32_t trial_rem_sec) {
     IpcControlPayload ctrl;
     memset(&ctrl, 0, sizeof(ctrl));
     ctrl.command_seq = cmd_seq;
+    ctrl.daemon_heartbeat_mono_ns = shm_mono_ns();
+    ctrl.ota_trial_start_mono_ns = (ota->state == IPC_OTA_TRIAL) ? trial_start_mono_ns : 0ULL;
+    ctrl.restart_count = restarts;
+    ctrl.blackbox_count = blackboxes;
     ctrl.command_code = cmd_code;
     ctrl.ota_active_slot = ota->active_slot;
     ctrl.ota_state = ota->state;
     ctrl.ota_trial_failures = ota->trial_failures;
+    ctrl.ota_trial_window_sec = trial_window_sec;
     ctrl.ota_trial_remaining_sec = trial_rem_sec;
     ctrl.watchdog_enabled = wdt_enabled;
     ctrl.daemon_pid = (uint32_t)getpid();
-    ctrl.daemon_heartbeat_mono_ns = shm_mono_ns();
-    ctrl.restart_count = restarts;
-    ctrl.blackbox_count = blackboxes;
     strncpy(ctrl.ota_version, ota->slot_version[ota->active_slot], IPC_OTA_VERSION_MAX - 1);
     if (ota->blacklist_count > 0) {
         uint32_t last = (ota->blacklist_count - 1U) % OTA_MAX_BLACKLIST;
         strncpy(ctrl.ota_blacklisted_version, ota->blacklisted[last], IPC_OTA_VERSION_MAX - 1);
     }
-    shm_write_control(shm, &ctrl, timeout_ms);
+    (void)shm_write_control(shm, &ctrl);
+}
+
+static void refresh_worker_path(const char* worker_bin, const char* ota_root,
+                                char resolved_worker[512], char* worker_argv[]) {
+    if (!worker_bin) {
+        snprintf(resolved_worker, 512, "%s/current/app", ota_root);
+        worker_argv[0] = resolved_worker;
+    }
+}
+
+static uint32_t next_backoff_ms(uint32_t current_ms) {
+    if (current_ms == 0U) return 100U;
+    uint32_t next = current_ms * 2U;
+    return (next > 3200U) ? 3200U : next;
 }
 
 int main(int argc, char** argv) {
@@ -148,9 +161,10 @@ int main(int argc, char** argv) {
     const char* worker_bin = NULL;
     const char* worker_arg_str = NULL;
     const char* wdt_dev = "/dev/watchdog";
-    uint32_t lock_timeout_ms = 500;
-    uint32_t trial_window_sec = 60;
-    uint32_t grace_ms = 3000;
+    uint32_t trial_window_sec = OTA_DEFAULT_TRIAL_SEC; /* 30s */
+    uint32_t warmup_sec = 10U;
+    uint32_t hang_sec = IPC_WATCHDOG_HANG_SEC;         /* 5s */
+    uint32_t grace_ms = 3000U;
     int max_runtime_sec = 0;
     int max_crashes = 0;
     int no_wdt = 0;
@@ -164,20 +178,57 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--worker-bin") == 0 && i + 1 < argc) worker_bin = argv[++i];
         else if (strcmp(argv[i], "--worker-args") == 0 && i + 1 < argc) worker_arg_str = argv[++i];
         else if (strcmp(argv[i], "--wdt-dev") == 0 && i + 1 < argc) wdt_dev = argv[++i];
-        else if (strcmp(argv[i], "--lock-timeout-ms") == 0 && i + 1 < argc) lock_timeout_ms = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--trial-window-sec") == 0 && i + 1 < argc) trial_window_sec = (uint32_t)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--warmup-sec") == 0 && i + 1 < argc) warmup_sec = (uint32_t)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--hang-sec") == 0 && i + 1 < argc) hang_sec = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--grace-ms") == 0 && i + 1 < argc) grace_ms = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--max-runtime-sec") == 0 && i + 1 < argc) max_runtime_sec = atoi(argv[++i]);
         else if (strcmp(argv[i], "--max-crashes") == 0 && i + 1 < argc) max_crashes = atoi(argv[++i]);
         else if (strcmp(argv[i], "--no-wdt") == 0) no_wdt = 1;
     }
 
-    signal(SIGINT, on_sig);
-    signal(SIGTERM, on_sig);
+    if (trial_window_sec == 0U) trial_window_sec = OTA_DEFAULT_TRIAL_SEC;
+    if (hang_sec == 0U) hang_sec = IPC_WATCHDOG_HANG_SEC;
+
+    /* Block SIGINT/SIGTERM/SIGCHLD and handle them deterministically via epoll + signalfd. */
+    sigset_t orig_mask, sig_mask;
+    sigemptyset(&sig_mask);
+    sigaddset(&sig_mask, SIGINT);
+    sigaddset(&sig_mask, SIGTERM);
+    sigaddset(&sig_mask, SIGCHLD);
+    if (sigprocmask(SIG_BLOCK, &sig_mask, &orig_mask) != 0) {
+        fprintf(stderr, "[daemon] FATAL: sigprocmask failed: %s\n", strerror(errno));
+        return 1;
+    }
+
+    int sig_fd = signalfd(-1, &sig_mask, SFD_NONBLOCK | SFD_CLOEXEC);
+    if (sig_fd < 0) {
+        fprintf(stderr, "[daemon] FATAL: signalfd failed: %s\n", strerror(errno));
+        return 1;
+    }
+
+    int ep_fd = epoll_create1(EPOLL_CLOEXEC);
+    if (ep_fd < 0) {
+        fprintf(stderr, "[daemon] FATAL: epoll_create1 failed: %s\n", strerror(errno));
+        close(sig_fd);
+        return 1;
+    }
+    struct epoll_event ev_sig;
+    memset(&ev_sig, 0, sizeof(ev_sig));
+    ev_sig.events = EPOLLIN;
+    ev_sig.data.fd = sig_fd;
+    if (epoll_ctl(ep_fd, EPOLL_CTL_ADD, sig_fd, &ev_sig) != 0) {
+        fprintf(stderr, "[daemon] FATAL: epoll_ctl failed: %s\n", strerror(errno));
+        close(ep_fd);
+        close(sig_fd);
+        return 1;
+    }
 
     ShmBusHandle shm;
     if (shm_bus_open_create(&shm, shm_name) != 0) {
         fprintf(stderr, "[daemon] FATAL: failed to open/validate SHM %s\n", shm_name);
+        close(ep_fd);
+        close(sig_fd);
         return 2;
     }
 
@@ -187,6 +238,8 @@ int main(int argc, char** argv) {
         if (ota_state_load(state_dir, &ota) != 0) {
             fprintf(stderr, "[daemon] FATAL: cannot initialize OTA state in %s\n", state_dir);
             shm_bus_close(&shm);
+            close(ep_fd);
+            close(sig_fd);
             return 3;
         }
     }
@@ -233,94 +286,134 @@ int main(int argc, char** argv) {
     uint64_t blackboxes = 0;
     uint64_t start_ns = shm_mono_ns();
     uint64_t trial_start_ns = start_ns;
+    uint64_t worker_spawn_ns = start_ns;
+    uint64_t zero_fps_since_ns = 0ULL;
+    uint64_t pending_respawn_ns = 0ULL;
+    uint32_t backoff_ms = 0U;
     int trial_healthy_ticks = 0;
+    int stop = 0;
 
-    pid_t child_pid = spawn_worker(resolved_worker, worker_argv);
-    shm_log_append(&shm, IPC_LOG_INFO, "edge_daemon started worker");
+    pid_t child_pid = spawn_worker(resolved_worker, worker_argv, &orig_mask);
+    fprintf(stderr, "[daemon] started worker pid=%ld bin=%s (trial=%us warmup=%us hang=%us)\n",
+            (long)child_pid, resolved_worker, trial_window_sec, warmup_sec, hang_sec);
     publish_daemon_control(&shm, &ota, cmd_seq++,
                            ota.state == IPC_OTA_TRIAL ? IPC_CMD_SELF_TEST_START : IPC_CMD_NONE,
                            wdt_fd >= 0 ? 1U : 0U, restarts, blackboxes,
-                           ota.state == IPC_OTA_TRIAL ? trial_window_sec : 0U,
-                           lock_timeout_ms);
+                           trial_window_sec, trial_start_ns,
+                           ota.state == IPC_OTA_TRIAL ? trial_window_sec : 0U);
 
-    while (!g_stop) {
+    while (!stop) {
+        struct epoll_event events[4];
+        int nfds = epoll_wait(ep_fd, events, 4, 200); /* 200ms watchdog tick */
         uint64_t now_ns = shm_mono_ns();
+        int got_sigchld = 0;
+
+        if (nfds > 0) {
+            for (int i = 0; i < nfds; ++i) {
+                if (events[i].data.fd == sig_fd) {
+                    struct signalfd_siginfo si;
+                    while (read(sig_fd, &si, sizeof(si)) == (ssize_t)sizeof(si)) {
+                        if (si.ssi_signo == SIGINT || si.ssi_signo == SIGTERM) {
+                            fprintf(stderr, "[daemon] received signal %u; shutting down\n", si.ssi_signo);
+                            stop = 1;
+                        } else if (si.ssi_signo == SIGCHLD) {
+                            got_sigchld = 1;
+                        }
+                    }
+                }
+            }
+        }
+        if (stop) break;
+
         if (max_runtime_sec > 0 &&
             (now_ns - start_ns) >= (uint64_t)max_runtime_sec * 1000000000ULL) {
             break;
         }
 
-        /* 1. Feed hardware watchdog every tick (never blocked by SHM lock!) */
+        /* 1. Feed hardware watchdog every tick (lock-free, never blocked by worker). */
         if (wdt_fd >= 0) {
             ioctl(wdt_fd, WDIOC_KEEPALIVE, 0);
+        }
+
+        /* Handle delayed exponential-backoff respawn if scheduled. */
+        if (child_pid <= 0 && pending_respawn_ns > 0ULL && now_ns >= pending_respawn_ns) {
+            pending_respawn_ns = 0ULL;
+            ++restarts;
+            worker_spawn_ns = now_ns;
+            trial_start_ns = now_ns;
+            zero_fps_since_ns = 0ULL;
+            trial_healthy_ticks = 0;
+            child_pid = spawn_worker(resolved_worker, worker_argv, &orig_mask);
+            fprintf(stderr, "[daemon] respawned worker pid=%ld (restart=%lu backoff=%ums)\n",
+                    (long)child_pid, (unsigned long)restarts, backoff_ms);
         }
 
         uint32_t rss_kb = 0, open_fds = 0;
         float temp_c = 0.0f;
         read_proc_health(child_pid, &rss_kb, &open_fds, &temp_c);
 
-        /* Record rolling 10s KPI sample (50 * 200ms) for rollback incident snapshots */
+        /* Record rolling 10s KPI sample (50 * 200ms) for rollback incident snapshots. */
         OtaKpiSample sample;
         memset(&sample, 0, sizeof(sample));
         sample.timestamp_mono_ns = now_ns;
         sample.vm_rss_kb = rss_kb;
         sample.open_fds = open_fds;
         sample.soc_temp_c = temp_c;
-        sample.mutex_timeout_count = ipc_atomic_load_acq_u64(&shm.region->mutex_timeout_count);
-        sample.dirty_rollback_count = ipc_atomic_load_acq_u64(&shm.region->dirty_rollback_count);
+        sample.dirty_read_drop_count = ipc_atomic_load_acq_u64(&shm.region->dirty_read_drop_count);
+        sample.crc_mismatch_count = ipc_atomic_load_acq_u64(&shm.region->crc_mismatch_count);
+
         IpcTelemetryPayload tel_snap;
-        if (shm_read_telemetry_ro(&shm, &tel_snap) == 0) {
+        memset(&tel_snap, 0, sizeof(tel_snap));
+        int has_tel = (shm_read_telemetry_ro(&shm, &tel_snap) == 0);
+        if (has_tel) {
             sample.seq = tel_snap.seq;
             sample.fps = tel_snap.fps;
+            sample.stream_fps = tel_snap.stream_fps;
             sample.bitrate_kbps = tel_snap.bitrate_kbps;
             sample.e2e_p99_us = tel_snap.e2e_p99_us;
             sample.npu_infer_err_count = tel_snap.npu_infer_err_count;
-            sample.rtcp_loss_pct = tel_snap.rtcp_loss_pct;
+            sample.audio_xrun_count = tel_snap.audio_xrun_count;
+            sample.av_sync_offset_ms = tel_snap.av_sync_offset_ms;
             sample.fsm_state = tel_snap.fsm_state;
         }
         kpi_ring[kpi_total % OTA_KPI_RING_CAPACITY] = sample;
         kpi_total++;
 
         /* 2. Check for staged OTA switch:
-         * SIGTERM (3s) -> SIGKILL -> waitpid -> atomic rename() -> spawn new slot */
+         * SIGTERM (grace_ms) -> SIGKILL -> waitpid -> atomic rename() -> spawn new slot. */
         OtaStagedRecord staged;
         if (ota_load_staged(state_dir, &staged) == 0) {
             fprintf(stderr, "[daemon] staged OTA detected -> version=%s slot_%c\n",
                     staged.new_version, staged.target_slot == IPC_OTA_SLOT_A ? 'a' : 'b');
-            shm_log_append(&shm, IPC_LOG_INFO, "OTA switch: graceful stop -> rename -> respawn");
             stop_worker_gracefully(&child_pid, wdt_fd, grace_ms);
             if (ota_commit_staged(ota_root, state_dir, &staged, &ota) == 0) {
-                if (!worker_bin) {
-                    snprintf(resolved_worker, sizeof(resolved_worker), "%s/current/app", ota_root);
-                    worker_argv[0] = resolved_worker;
-                }
+                refresh_worker_path(worker_bin, ota_root, resolved_worker, worker_argv);
                 ++restarts;
-                child_pid = spawn_worker(resolved_worker, worker_argv);
-                trial_start_ns = shm_mono_ns();
+                backoff_ms = 0U;
+                pending_respawn_ns = 0ULL;
+                zero_fps_since_ns = 0ULL;
                 trial_healthy_ticks = 0;
+                worker_spawn_ns = shm_mono_ns();
+                trial_start_ns = worker_spawn_ns;
+                child_pid = spawn_worker(resolved_worker, worker_argv, &orig_mask);
+                fprintf(stderr, "[daemon] OTA trial started pid=%ld version=%s window=%us\n",
+                        (long)child_pid, ota.slot_version[ota.active_slot], trial_window_sec);
                 publish_daemon_control(&shm, &ota, cmd_seq++, IPC_CMD_SELF_TEST_START,
                                        wdt_fd >= 0 ? 1U : 0U, restarts, blackboxes,
-                                       trial_window_sec, lock_timeout_ms);
-                usleep(200000);
+                                       trial_window_sec, trial_start_ns, trial_window_sec);
                 continue;
             }
         }
 
-        /* 3. Check worker exit / SIGKILL / OOM via waitpid(WNOHANG) */
+        /* 3. Reap exited worker (triggered via signalfd SIGCHLD or periodic check). */
         if (child_pid > 0) {
             int status = 0;
             pid_t r = waitpid(child_pid, &status, WNOHANG);
-            if (r == child_pid) {
-                int sig = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
-                int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+            if (r == child_pid || (got_sigchld && r < 0 && errno == ECHILD)) {
+                int sig = (r == child_pid && WIFSIGNALED(status)) ? WTERMSIG(status) : 0;
+                int code = (r == child_pid && WIFEXITED(status)) ? WEXITSTATUS(status) : -1;
                 fprintf(stderr, "[daemon] worker pid=%ld exited (sig=%d code=%d)\n",
                         (long)child_pid, sig, code);
-
-                int lrc = shm_lock_robust_timed(&shm.region->telemetry_mutex, lock_timeout_ms,
-                                                shm.region, 0);
-                if (lrc == SHM_LOCK_OK || lrc == SHM_LOCK_RECOVERED) {
-                    shm_unlock_robust(&shm.region->telemetry_mutex);
-                }
 
                 BlackboxEventInfo ev;
                 memset(&ev, 0, sizeof(ev));
@@ -345,110 +438,114 @@ int main(int argc, char** argv) {
 
                 int rolled = ota_on_trial_failure(ota_root, state_dir, &ota);
                 if (rolled == 1) {
-                    trial_start_ns = now_ns;
-                    trial_healthy_ticks = 0;
-                    if (!worker_bin) {
-                        snprintf(resolved_worker, sizeof(resolved_worker), "%s/current/app", ota_root);
-                        worker_argv[0] = resolved_worker;
-                    }
+                    refresh_worker_path(worker_bin, ota_root, resolved_worker, worker_argv);
                 }
 
+                child_pid = -1;
+                zero_fps_since_ns = 0ULL;
+                trial_healthy_ticks = 0;
+
                 if (max_crashes > 0 && (int)blackboxes >= max_crashes) {
-                    child_pid = -1;
                     break;
                 }
 
-                ++restarts;
-                child_pid = spawn_worker(resolved_worker, worker_argv);
-                trial_start_ns = shm_mono_ns();
-                trial_healthy_ticks = 0;
+                backoff_ms = next_backoff_ms(backoff_ms);
+                pending_respawn_ns = now_ns + (uint64_t)backoff_ms * 1000000ULL;
             }
         }
 
-        /* 4. CLOCK_MONOTONIC robust mutex health probe — detects lock-held hang */
-        int lrc = shm_lock_robust_timed(&shm.region->telemetry_mutex, lock_timeout_ms,
-                                        shm.region, 0);
-        if (lrc == SHM_LOCK_OK || lrc == SHM_LOCK_RECOVERED) {
-            shm_unlock_robust(&shm.region->telemetry_mutex);
-            if (lrc == SHM_LOCK_RECOVERED) {
-                shm_log_append(&shm, IPC_LOG_WARN, "daemon recovered EOWNERDEAD telemetry mutex");
-            }
-            if (ota.state == IPC_OTA_TRIAL) {
-                trial_healthy_ticks++;
-                uint64_t elapsed_sec = (now_ns - trial_start_ns) / 1000000000ULL;
-                if (elapsed_sec >= trial_window_sec && trial_healthy_ticks >= 2) {
-                    ota_on_trial_pass(state_dir, &ota);
-                    publish_daemon_control(&shm, &ota, cmd_seq++, IPC_CMD_SELF_TEST_STOP,
-                                           wdt_fd >= 0 ? 1U : 0U, restarts, blackboxes, 0,
-                                           lock_timeout_ms);
+        /* 4. Lock-free business liveness & hang detection (excludes startup warmup). */
+        if (child_pid > 0) {
+            uint64_t since_spawn_ns = (now_ns >= worker_spawn_ns) ? (now_ns - worker_spawn_ns) : 0ULL;
+            int tel_is_current_run = has_tel &&
+                                     (tel_snap.producer_pid == (uint32_t)child_pid ||
+                                      tel_snap.process_start_mono_ns >= worker_spawn_ns);
+            int past_warmup = (since_spawn_ns >= (uint64_t)warmup_sec * 1000000000ULL);
+            int pipeline_ready = tel_is_current_run && (tel_snap.pipeline_ready != 0U);
+            int monitor_active = pipeline_ready || past_warmup;
+
+            int hb_fresh = tel_is_current_run &&
+                           (now_ns >= tel_snap.heartbeat_mono_ns) &&
+                           ((now_ns - tel_snap.heartbeat_mono_ns) < (uint64_t)hang_sec * 1000000000ULL);
+            int healthy = tel_is_current_run && hb_fresh && (tel_snap.fps > 0.0f);
+
+            if (healthy) {
+                zero_fps_since_ns = 0ULL;
+                if (since_spawn_ns >= 10000000000ULL) {
+                    backoff_ms = 0U; /* sustained healthy run resets backoff */
                 }
-            }
-        } else if (lrc == SHM_LOCK_TIMEOUT) {
-            fprintf(stderr,
-                    "[daemon] HANG DETECTED: telemetry_mutex clocklock timed out (%ums); force-killing pid=%ld\n",
-                    lock_timeout_ms, (long)child_pid);
-            shm_log_append(&shm, IPC_LOG_ERROR, "telemetry_mutex clocklock timeout; killing hung worker");
-
-            if (child_pid > 0) {
-                kill(child_pid, SIGKILL);
-                int status = 0;
-                waitpid(child_pid, &status, 0);
-
-                int rrc = shm_lock_robust_timed(&shm.region->telemetry_mutex, lock_timeout_ms,
-                                                shm.region, 0);
-                if (rrc == SHM_LOCK_OK || rrc == SHM_LOCK_RECOVERED) {
-                    shm_unlock_robust(&shm.region->telemetry_mutex);
+                if (ota.state == IPC_OTA_TRIAL) {
+                    trial_healthy_ticks++;
+                    uint64_t elapsed_sec = (now_ns - trial_start_ns) / 1000000000ULL;
+                    if (elapsed_sec >= trial_window_sec && trial_healthy_ticks >= 2) {
+                        ota_on_trial_pass(state_dir, &ota);
+                        publish_daemon_control(&shm, &ota, cmd_seq++, IPC_CMD_SELF_TEST_STOP,
+                                               wdt_fd >= 0 ? 1U : 0U, restarts, blackboxes,
+                                               trial_window_sec, 0ULL, 0U);
+                    }
                 }
-
-                BlackboxEventInfo ev;
-                memset(&ev, 0, sizeof(ev));
-                ev.crash_seq = ++blackboxes;
-                ev.child_pid = child_pid;
-                ev.signal_num = SIGKILL;
-                ev.exit_code = -1;
-                ev.killed_for_hang = 1;
-                ev.ota_active_slot = ota.active_slot;
-                strncpy(ev.ota_version, ota.slot_version[ota.active_slot], IPC_OTA_VERSION_MAX - 1);
-                ev.vm_rss_kb = rss_kb;
-                ev.open_fds = open_fds;
-                ev.soc_temp_c = temp_c;
-                blackbox_capture(blackbox_dir, &shm, &ev);
-
-                if (ota.state == IPC_OTA_TRIAL &&
-                    (ota.trial_failures + 1U) >= ota.max_trial_failures) {
-                    OtaKpiSample ordered[OTA_KPI_RING_CAPACITY];
-                    size_t sc = collect_kpi_history(kpi_ring, kpi_total, ordered);
-                    ota_save_rollback_incident(incidents_dir, &ota, "mutex_clocklock_timeout", ordered, sc);
+            } else if (monitor_active) {
+                if (zero_fps_since_ns == 0ULL) {
+                    zero_fps_since_ns = now_ns;
                 }
+                uint64_t hung_ns = now_ns - zero_fps_since_ns;
+                if (hung_ns >= (uint64_t)hang_sec * 1000000000ULL) {
+                    fprintf(stderr,
+                            "[daemon] HANG DETECTED: pid=%ld FPS==0 or stale heartbeat for %lus (post-warmup); force-killing\n",
+                            (long)child_pid, (unsigned long)(hung_ns / 1000000000ULL));
 
-                int rolled = ota_on_trial_failure(ota_root, state_dir, &ota);
-                if (rolled == 1 && !worker_bin) {
-                    snprintf(resolved_worker, sizeof(resolved_worker), "%s/current/app", ota_root);
-                    worker_argv[0] = resolved_worker;
-                }
+                    kill(child_pid, SIGKILL);
+                    int status = 0;
+                    waitpid(child_pid, &status, 0);
 
-                if (max_crashes > 0 && (int)blackboxes >= max_crashes) {
+                    BlackboxEventInfo ev;
+                    memset(&ev, 0, sizeof(ev));
+                    ev.crash_seq = ++blackboxes;
+                    ev.child_pid = child_pid;
+                    ev.signal_num = SIGKILL;
+                    ev.exit_code = -1;
+                    ev.killed_for_hang = 1;
+                    ev.ota_active_slot = ota.active_slot;
+                    strncpy(ev.ota_version, ota.slot_version[ota.active_slot], IPC_OTA_VERSION_MAX - 1);
+                    ev.vm_rss_kb = rss_kb;
+                    ev.open_fds = open_fds;
+                    ev.soc_temp_c = temp_c;
+                    blackbox_capture(blackbox_dir, &shm, &ev);
+
+                    if (ota.state == IPC_OTA_TRIAL &&
+                        (ota.trial_failures + 1U) >= ota.max_trial_failures) {
+                        OtaKpiSample ordered[OTA_KPI_RING_CAPACITY];
+                        size_t sc = collect_kpi_history(kpi_ring, kpi_total, ordered);
+                        ota_save_rollback_incident(incidents_dir, &ota, "business_hang_fps_zero", ordered, sc);
+                    }
+
+                    int rolled = ota_on_trial_failure(ota_root, state_dir, &ota);
+                    if (rolled == 1) {
+                        refresh_worker_path(worker_bin, ota_root, resolved_worker, worker_argv);
+                    }
+
                     child_pid = -1;
-                    break;
-                }
+                    zero_fps_since_ns = 0ULL;
+                    trial_healthy_ticks = 0;
 
-                ++restarts;
-                child_pid = spawn_worker(resolved_worker, worker_argv);
-                trial_start_ns = shm_mono_ns();
-                trial_healthy_ticks = 0;
+                    if (max_crashes > 0 && (int)blackboxes >= max_crashes) {
+                        break;
+                    }
+
+                    backoff_ms = next_backoff_ms(backoff_ms);
+                    pending_respawn_ns = now_ns + (uint64_t)backoff_ms * 1000000ULL;
+                }
             }
         }
 
         uint32_t rem = 0;
         if (ota.state == IPC_OTA_TRIAL) {
-            uint64_t el = (now_ns - trial_start_ns) / 1000000000ULL;
+            uint64_t el = (now_ns >= trial_start_ns) ? ((now_ns - trial_start_ns) / 1000000000ULL) : 0ULL;
             rem = (el < trial_window_sec) ? (uint32_t)(trial_window_sec - el) : 0U;
         }
         publish_daemon_control(&shm, &ota, cmd_seq, IPC_CMD_NONE,
-                               wdt_fd >= 0 ? 1U : 0U, restarts, blackboxes, rem,
-                               lock_timeout_ms);
-
-        usleep(200000); /* 200ms watchdog tick */
+                               wdt_fd >= 0 ? 1U : 0U, restarts, blackboxes,
+                               trial_window_sec, trial_start_ns, rem);
     }
 
     stop_worker_gracefully(&child_pid, wdt_fd, grace_ms);
@@ -459,5 +556,7 @@ int main(int argc, char** argv) {
         close(wdt_fd);
     }
     shm_bus_close(&shm);
+    close(ep_fd);
+    close(sig_fd);
     return 0;
 }

@@ -10,7 +10,7 @@
 #define OTA_STAGED_MAGIC           0x4F545331U /* "OTS1" */
 #define OTA_MAX_BLACKLIST          8U
 #define OTA_DEFAULT_MAX_FAILS      3U
-#define OTA_DEFAULT_TRIAL_SEC      60U
+#define OTA_DEFAULT_TRIAL_SEC      IPC_OTA_TRIAL_WINDOW_SEC /* 30U */
 #define OTA_DEFAULT_INCIDENTS_DIR  "/var/lib/edge/incidents"
 #define OTA_KPI_RING_CAPACITY      50U /* 50 * 200ms = last 10 seconds */
 
@@ -42,16 +42,18 @@ typedef struct OtaKpiSample {
     uint64_t timestamp_mono_ns;
     uint64_t seq;
     float    fps;
+    float    stream_fps;
     uint32_t bitrate_kbps;
     uint32_t e2e_p99_us;
     uint64_t npu_infer_err_count;
+    uint64_t audio_xrun_count;
+    float    av_sync_offset_ms;
     uint32_t vm_rss_kb;
     uint32_t open_fds;
     float    soc_temp_c;
-    float    rtcp_loss_pct;
     uint32_t fsm_state;
-    uint64_t mutex_timeout_count;
-    uint64_t dirty_rollback_count;
+    uint64_t dirty_read_drop_count;
+    uint64_t crc_mismatch_count;
 } OtaKpiSample;
 
 int ota_mkdir_p(const char* path);
