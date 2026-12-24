@@ -16,6 +16,7 @@ target_link_libraries(ipc_bus PUBLIC pthread rt)
 add_library(ipc_ota_core STATIC
     src/sha256.c
     src/ota_manager.c
+    src/ota_crypto_net.c
     src/blackbox.c
     src/sys_health.c
 )

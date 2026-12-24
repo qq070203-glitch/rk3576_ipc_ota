@@ -375,6 +375,7 @@ int ota_commit_staged(const char* ota_root, const char* state_dir,
     rec->trial_failures = 0;
     snprintf(rec->slot_version[staged->target_slot], IPC_OTA_VERSION_MAX, "%s", staged->new_version);
 
+    uint64_t t0 = shm_mono_ns();
     if (ota_state_save(state_dir, rec) != 0) return -2;
     if (ota_switch_symlink_atomic(ota_root, target_name) != 0) return -3;
 
@@ -382,9 +383,11 @@ int ota_commit_staged(const char* ota_root, const char* state_dir,
     snprintf(staged_path, sizeof(staged_path), "%s/ota_staged.bin", state_dir);
     unlink(staged_path);
     ota_fsync_dir(state_dir);
+    uint64_t switch_us = (shm_mono_ns() - t0) / 1000ULL;
 
-    fprintf(stderr, "[ota] gracefully switched atomically to %s (version=%s state=TRIAL)\n",
-            target_name, staged->new_version);
+    fprintf(stderr,
+            "[ota] gracefully switched atomically to %s (version=%s state=TRIAL dual_fsync_switch_us=%lu)\n",
+            target_name, staged->new_version, (unsigned long)switch_us);
     return 0;
 }
 
@@ -498,6 +501,16 @@ int ota_on_trial_failure(const char* ota_root, const char* state_dir, OtaStateRe
 
     ota_state_save(state_dir, rec);
     return 0;
+}
+
+int ota_on_trial_timeout(const char* ota_root, const char* state_dir, OtaStateRecord* rec) {
+    if (!ota_root || !state_dir || !rec) return -1;
+    if (rec->state != IPC_OTA_TRIAL) return 0;
+    /* Force immediate rollback by saturating trial_failures. */
+    rec->trial_failures = (rec->max_trial_failures > 0U) ? (rec->max_trial_failures - 1U) : 0U;
+    fprintf(stderr, "[ota] TRIAL WINDOW EXPIRED (%us) without healthy heartbeat; forcing rollback\n",
+            rec->trial_window_sec);
+    return ota_on_trial_failure(ota_root, state_dir, rec);
 }
 
 int ota_on_trial_pass(const char* state_dir, OtaStateRecord* rec) {

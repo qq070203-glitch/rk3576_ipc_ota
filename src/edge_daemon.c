@@ -630,6 +630,28 @@ int main(int argc, char** argv) {
             }
         }
 
+        /* 5. Enforce 30s OTA trial deadline if worker never achieved healthy heartbeat. */
+        if (ota.state == IPC_OTA_TRIAL && now_ns >= trial_start_ns) {
+            uint64_t trial_el_sec = (now_ns - trial_start_ns) / 1000000000ULL;
+            if (trial_el_sec >= trial_window_sec && trial_healthy_ticks < 2) {
+                fprintf(stderr,
+                        "[daemon] OTA trial window (%us) expired unhealthy (ticks=%d); rolling back\n",
+                        trial_window_sec, trial_healthy_ticks);
+                OtaKpiSample ordered[OTA_KPI_RING_CAPACITY];
+                size_t sc = collect_kpi_history(kpi_ring, kpi_total, ordered);
+                ota_save_rollback_incident(incidents_dir, &ota, "ota_trial_window_timeout", ordered, sc);
+
+                stop_worker_gracefully(&child_pid, &wdt, grace_ms);
+                if (ota_on_trial_timeout(ota_root, state_dir, &ota) == 1) {
+                    refresh_worker_path(worker_bin, ota_root, resolved_worker, worker_argv);
+                }
+                zero_fps_since_ns = 0ULL;
+                trial_healthy_ticks = 0;
+                backoff_ms = 100U;
+                pending_respawn_ns = now_ns + 100000000ULL;
+            }
+        }
+
         if (csv_fp && (last_csv_ns == 0ULL || (now_ns - last_csv_ns) >= 1000000000ULL)) {
             last_csv_ns = now_ns;
             uint64_t hang_ms = (zero_fps_since_ns > 0ULL && now_ns >= zero_fps_since_ns)
