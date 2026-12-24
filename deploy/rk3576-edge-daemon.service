@@ -14,6 +14,8 @@ ExecStart=/opt/edge/bin/edge_daemon \
     --blackbox-dir /var/lib/edge/blackbox \
     --incidents-dir /var/lib/edge/incidents \
     --wdt-dev /dev/watchdog \
+    --wdt-timeout-sec 15 \
+    --wdt-feed-ms 1000 \
     --trial-window-sec 30 \
     --warmup-sec 10 \
     --hang-sec 5 \

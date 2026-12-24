@@ -17,6 +17,7 @@ add_library(ipc_ota_core STATIC
     src/sha256.c
     src/ota_manager.c
     src/blackbox.c
+    src/sys_health.c
 )
 target_include_directories(ipc_ota_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(ipc_ota_core PRIVATE -Wall -Wextra -Werror)
@@ -32,16 +33,21 @@ if(ENABLE_CURL)
 endif()
 
 add_executable(edge_daemon src/edge_daemon.c)
+target_compile_options(edge_daemon PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(edge_daemon PRIVATE ipc_ota_core)
 
 add_executable(edge_ctl src/edge_ctl.c)
+target_compile_options(edge_ctl PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(edge_ctl PRIVATE ipc_ota_core)
 
 add_executable(ota_cli src/ota_cli.c)
+target_compile_options(ota_cli PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(ota_cli PRIVATE ipc_ota_core)
 
 add_executable(fault_worker src/fault_worker.c)
+target_compile_options(fault_worker PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(fault_worker PRIVATE ipc_ota_core)
 
 add_executable(test_ipc_ota src/test_ipc_ota.c)
+target_compile_options(test_ipc_ota PRIVATE -Wall -Wextra -Werror -UNDEBUG)
 target_link_libraries(test_ipc_ota PRIVATE ipc_ota_core)

@@ -2,57 +2,48 @@
 #include "blackbox.h"
 #include "ota_manager.h"
 #include "shm_bus.h"
+#include "sys_health.h"
 
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/watchdog.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
-#include <sys/ioctl.h>
 #include <sys/signalfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-static void read_proc_health(pid_t pid, uint32_t* rss_kb, uint32_t* open_fds, float* temp_c) {
+static void read_proc_stats(pid_t pid, uint32_t* rss_kb, uint32_t* open_fds) {
     *rss_kb = 0;
     *open_fds = 0;
-    *temp_c = 0.0f;
 
-    if (pid > 0) {
-        char path[128];
-        snprintf(path, sizeof(path), "/proc/%ld/status", (long)pid);
-        FILE* fp = fopen(path, "r");
-        if (fp) {
-            char line[256];
-            while (fgets(line, sizeof(line), fp)) {
-                if (strncmp(line, "VmRSS:", 6) == 0) {
-                    unsigned long kb = 0;
-                    if (sscanf(line + 6, "%lu", &kb) == 1) *rss_kb = (uint32_t)kb;
-                    break;
-                }
+    if (pid <= 0) return;
+
+    char path[128];
+    snprintf(path, sizeof(path), "/proc/%ld/status", (long)pid);
+    FILE* fp = fopen(path, "r");
+    if (fp) {
+        char line[256];
+        while (fgets(line, sizeof(line), fp)) {
+            if (strncmp(line, "VmRSS:", 6) == 0) {
+                unsigned long kb = 0;
+                if (sscanf(line + 6, "%lu", &kb) == 1) *rss_kb = (uint32_t)kb;
+                break;
             }
-            fclose(fp);
         }
-
-        snprintf(path, sizeof(path), "/proc/%ld/fd", (long)pid);
-        DIR* d = opendir(path);
-        if (d) {
-            uint32_t cnt = 0;
-            while (readdir(d) != NULL) ++cnt;
-            closedir(d);
-            *open_fds = (cnt >= 2) ? (cnt - 2) : cnt;
-        }
+        fclose(fp);
     }
 
-    FILE* tf = fopen("/sys/class/thermal/thermal_zone0/temp", "r");
-    if (tf) {
-        int mc = 0;
-        if (fscanf(tf, "%d", &mc) == 1) *temp_c = (float)mc / 1000.0f;
-        fclose(tf);
+    snprintf(path, sizeof(path), "/proc/%ld/fd", (long)pid);
+    DIR* d = opendir(path);
+    if (d) {
+        uint32_t cnt = 0;
+        while (readdir(d) != NULL) ++cnt;
+        closedir(d);
+        *open_fds = (cnt >= 2) ? (cnt - 2) : cnt;
     }
 }
 
@@ -70,7 +61,7 @@ static pid_t spawn_worker(const char* bin_path, char* const worker_argv[], const
 
 /* Strict graceful stop sequence to prevent EBUSY on V4L2/MPP hardware handles:
  * SIGTERM -> poll waitpid up to grace_ms (while feeding WDT) -> SIGKILL -> waitpid. */
-static void stop_worker_gracefully(pid_t* child_pid, int wdt_fd, uint32_t grace_ms) {
+static void stop_worker_gracefully(pid_t* child_pid, WdtController* wdt, uint32_t grace_ms) {
     if (!child_pid || *child_pid <= 0) return;
     pid_t pid = *child_pid;
     fprintf(stderr, "[daemon] graceful stop pid=%ld: sending SIGTERM (grace=%ums)\n",
@@ -80,7 +71,7 @@ static void stop_worker_gracefully(pid_t* child_pid, int wdt_fd, uint32_t grace_
     uint64_t deadline_ns = shm_mono_ns() + (uint64_t)grace_ms * 1000000ULL;
     int st = 0;
     while (shm_mono_ns() < deadline_ns) {
-        if (wdt_fd >= 0) ioctl(wdt_fd, WDIOC_KEEPALIVE, 0);
+        if (wdt) (void)wdt_feed(wdt, shm_mono_ns(), 0);
         pid_t r = waitpid(pid, &st, WNOHANG);
         if (r == pid) {
             fprintf(stderr, "[daemon] pid=%ld exited gracefully after SIGTERM\n", (long)pid);
@@ -160,14 +151,20 @@ int main(int argc, char** argv) {
     const char* incidents_dir = OTA_DEFAULT_INCIDENTS_DIR;
     const char* worker_bin = NULL;
     const char* worker_arg_str = NULL;
-    const char* wdt_dev = "/dev/watchdog";
+    const char* wdt_dev = WDT_DEFAULT_DEV;
+    const char* thermal_root = THERMAL_DEFAULT_ROOT;
+    const char* metrics_csv_path = NULL;
     uint32_t trial_window_sec = OTA_DEFAULT_TRIAL_SEC; /* 30s */
     uint32_t warmup_sec = 10U;
     uint32_t hang_sec = IPC_WATCHDOG_HANG_SEC;         /* 5s */
     uint32_t grace_ms = 3000U;
+    uint32_t wdt_timeout_sec = WDT_DEFAULT_TIMEOUT_SEC;
+    uint32_t wdt_feed_ms = WDT_DEFAULT_FEED_MS;
     int max_runtime_sec = 0;
     int max_crashes = 0;
     int no_wdt = 0;
+    int wdt_dry_run = 0;
+    int wdt_allow_fallback = 0;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--shm") == 0 && i + 1 < argc) shm_name = argv[++i];
@@ -178,6 +175,10 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--worker-bin") == 0 && i + 1 < argc) worker_bin = argv[++i];
         else if (strcmp(argv[i], "--worker-args") == 0 && i + 1 < argc) worker_arg_str = argv[++i];
         else if (strcmp(argv[i], "--wdt-dev") == 0 && i + 1 < argc) wdt_dev = argv[++i];
+        else if (strcmp(argv[i], "--thermal-root") == 0 && i + 1 < argc) thermal_root = argv[++i];
+        else if (strcmp(argv[i], "--metrics-csv") == 0 && i + 1 < argc) metrics_csv_path = argv[++i];
+        else if (strcmp(argv[i], "--wdt-timeout-sec") == 0 && i + 1 < argc) wdt_timeout_sec = (uint32_t)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--wdt-feed-ms") == 0 && i + 1 < argc) wdt_feed_ms = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--trial-window-sec") == 0 && i + 1 < argc) trial_window_sec = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--warmup-sec") == 0 && i + 1 < argc) warmup_sec = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--hang-sec") == 0 && i + 1 < argc) hang_sec = (uint32_t)atoi(argv[++i]);
@@ -185,6 +186,8 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--max-runtime-sec") == 0 && i + 1 < argc) max_runtime_sec = atoi(argv[++i]);
         else if (strcmp(argv[i], "--max-crashes") == 0 && i + 1 < argc) max_crashes = atoi(argv[++i]);
         else if (strcmp(argv[i], "--no-wdt") == 0) no_wdt = 1;
+        else if (strcmp(argv[i], "--wdt-dry-run") == 0) wdt_dry_run = 1;
+        else if (strcmp(argv[i], "--wdt-allow-fallback") == 0) wdt_allow_fallback = 1;
     }
 
     if (trial_window_sec == 0U) trial_window_sec = OTA_DEFAULT_TRIAL_SEC;
@@ -245,12 +248,41 @@ int main(int argc, char** argv) {
     }
     ota.trial_window_sec = trial_window_sec;
 
-    int wdt_fd = -1;
-    if (!no_wdt) {
-        wdt_fd = open(wdt_dev, O_WRONLY);
-        if (wdt_fd < 0) {
-            fprintf(stderr, "[daemon] WARN: cannot open %s (%s); continuing without hardware WDT\n",
-                    wdt_dev, strerror(errno));
+    ThermalMonitor thermal;
+    (void)thermal_monitor_init(&thermal, thermal_root);
+
+    WdtConfig wdt_cfg;
+    memset(&wdt_cfg, 0, sizeof(wdt_cfg));
+    wdt_cfg.dev_path = wdt_dev;
+    wdt_cfg.requested_mode = no_wdt ? WDT_MODE_DISABLED
+                                    : (wdt_dry_run ? WDT_MODE_DRY_RUN : WDT_MODE_HARDWARE);
+    wdt_cfg.allow_fallback = wdt_allow_fallback;
+    wdt_cfg.timeout_sec = wdt_timeout_sec;
+    wdt_cfg.feed_interval_ms = wdt_feed_ms;
+
+    WdtController wdt;
+    uint64_t init_ns = shm_mono_ns();
+    if (wdt_init(&wdt, &wdt_cfg, init_ns) != 0) {
+        fprintf(stderr, "[daemon] FATAL: watchdog initialization failed (dev=%s)\n", wdt_dev);
+        shm_bus_close(&shm);
+        close(ep_fd);
+        close(sig_fd);
+        return 4;
+    }
+
+    FILE* csv_fp = NULL;
+    if (metrics_csv_path && metrics_csv_path[0]) {
+        csv_fp = fopen(metrics_csv_path, "w");
+        if (!csv_fp) {
+            fprintf(stderr, "[daemon] WARN: cannot open metrics CSV %s: %s\n",
+                    metrics_csv_path, strerror(errno));
+        } else {
+            fprintf(csv_fp,
+                    "ts_mono_ms,child_pid,fps,stream_fps,npu_p99_us,rec_q_depth,"
+                    "worker_rss_kb,worker_fds,daemon_rss_kb,daemon_fds,"
+                    "soc_temp_c,soc_valid,npu_temp_c,npu_valid,"
+                    "wdt_mode,wdt_feeds,wdt_paused,hang_ms,restarts,blackboxes\n");
+            fflush(csv_fp);
         }
     }
 
@@ -287,6 +319,7 @@ int main(int argc, char** argv) {
     uint64_t start_ns = shm_mono_ns();
     uint64_t trial_start_ns = start_ns;
     uint64_t worker_spawn_ns = start_ns;
+    uint64_t last_csv_ns = 0ULL;
     uint64_t zero_fps_since_ns = 0ULL;
     uint64_t pending_respawn_ns = 0ULL;
     uint32_t backoff_ms = 0U;
@@ -294,13 +327,16 @@ int main(int argc, char** argv) {
     uint32_t last_open_fds = 0U;
     int trial_healthy_ticks = 0;
     int stop = 0;
+    pid_t self_pid = getpid();
+    uint32_t wdt_hw_active = (wdt.mode == WDT_MODE_HARDWARE) ? 1U : 0U;
 
     pid_t child_pid = spawn_worker(resolved_worker, worker_argv, &orig_mask);
-    fprintf(stderr, "[daemon] started worker pid=%ld bin=%s (trial=%us warmup=%us hang=%us)\n",
-            (long)child_pid, resolved_worker, trial_window_sec, warmup_sec, hang_sec);
+    fprintf(stderr, "[daemon] started worker pid=%ld bin=%s (trial=%us warmup=%us hang=%us wdt=%s)\n",
+            (long)child_pid, resolved_worker, trial_window_sec, warmup_sec, hang_sec,
+            wdt_mode_name(wdt.mode));
     publish_daemon_control(&shm, &ota, cmd_seq++,
                            ota.state == IPC_OTA_TRIAL ? IPC_CMD_SELF_TEST_START : IPC_CMD_NONE,
-                           wdt_fd >= 0 ? 1U : 0U, restarts, blackboxes,
+                           wdt_hw_active, restarts, blackboxes,
                            trial_window_sec, trial_start_ns,
                            ota.state == IPC_OTA_TRIAL ? trial_window_sec : 0U);
 
@@ -332,10 +368,8 @@ int main(int argc, char** argv) {
             break;
         }
 
-        /* 1. Feed hardware watchdog every tick (lock-free, never blocked by worker). */
-        if (wdt_fd >= 0) {
-            ioctl(wdt_fd, WDIOC_KEEPALIVE, 0);
-        }
+        /* 1. Feed hardware watchdog on schedule (lock-free, skipped while paused on hang). */
+        (void)wdt_feed(&wdt, now_ns, 0);
 
         /* Handle delayed exponential-backoff respawn if scheduled. */
         if (child_pid <= 0 && pending_respawn_ns > 0ULL && now_ns >= pending_respawn_ns) {
@@ -350,11 +384,18 @@ int main(int argc, char** argv) {
             child_pid = spawn_worker(resolved_worker, worker_argv, &orig_mask);
             fprintf(stderr, "[daemon] respawned worker pid=%ld (restart=%lu backoff=%ums)\n",
                     (long)child_pid, (unsigned long)restarts, backoff_ms);
+            if (child_pid > 0 && wdt.paused) {
+                (void)wdt_resume(&wdt, "worker_respawned", now_ns);
+            }
         }
 
         uint32_t rss_kb = 0, open_fds = 0;
-        float temp_c = 0.0f;
-        read_proc_health(child_pid, &rss_kb, &open_fds, &temp_c);
+        uint32_t daemon_rss_kb = 0, daemon_fds = 0;
+        read_proc_stats(child_pid, &rss_kb, &open_fds);
+        read_proc_stats(self_pid, &daemon_rss_kb, &daemon_fds);
+
+        ThermalReading tr;
+        thermal_monitor_read(&thermal, &tr);
 
         /* Record rolling 10s KPI sample (50 * 200ms) for rollback incident snapshots. */
         OtaKpiSample sample;
@@ -362,7 +403,7 @@ int main(int argc, char** argv) {
         sample.timestamp_mono_ns = now_ns;
         sample.vm_rss_kb = rss_kb;
         sample.open_fds = open_fds;
-        sample.soc_temp_c = temp_c;
+        sample.soc_temp_c = tr.soc_valid ? tr.soc_temp_c : 0.0f;
         sample.dirty_read_drop_count = ipc_atomic_load_acq_u64(&shm.region->dirty_read_drop_count);
         sample.crc_mismatch_count = ipc_atomic_load_acq_u64(&shm.region->crc_mismatch_count);
 
@@ -395,7 +436,7 @@ int main(int argc, char** argv) {
         if (ota_load_staged(state_dir, &staged) == 0) {
             fprintf(stderr, "[daemon] staged OTA detected -> version=%s slot_%c\n",
                     staged.new_version, staged.target_slot == IPC_OTA_SLOT_A ? 'a' : 'b');
-            stop_worker_gracefully(&child_pid, wdt_fd, grace_ms);
+            stop_worker_gracefully(&child_pid, &wdt, grace_ms);
             if (ota_commit_staged(ota_root, state_dir, &staged, &ota) == 0) {
                 refresh_worker_path(worker_bin, ota_root, resolved_worker, worker_argv);
                 ++restarts;
@@ -411,7 +452,7 @@ int main(int argc, char** argv) {
                 fprintf(stderr, "[daemon] OTA trial started pid=%ld version=%s window=%us\n",
                         (long)child_pid, ota.slot_version[ota.active_slot], trial_window_sec);
                 publish_daemon_control(&shm, &ota, cmd_seq++, IPC_CMD_SELF_TEST_START,
-                                       wdt_fd >= 0 ? 1U : 0U, restarts, blackboxes,
+                                       wdt_hw_active, restarts, blackboxes,
                                        trial_window_sec, trial_start_ns, trial_window_sec);
                 continue;
             }
@@ -443,7 +484,16 @@ int main(int argc, char** argv) {
                 ev.open_fds = (use_tel_proc && tel_snap.open_fds > 0U)
                                   ? tel_snap.open_fds
                                   : ((open_fds > 0U) ? open_fds : last_open_fds);
-                ev.soc_temp_c = temp_c;
+                ev.soc_temp_c = tr.soc_temp_c;
+                ev.npu_temp_c = tr.npu_temp_c;
+                ev.soc_temp_valid = tr.soc_valid;
+                ev.npu_temp_valid = tr.npu_valid;
+                ev.last_fps = has_tel ? tel_snap.fps : 0.0f;
+                ev.npu_p99_us = has_tel ? tel_snap.lat_npu.p99_us : 0U;
+                ev.rec_queue_depth = has_tel ? tel_snap.rec_queue_depth : 0U;
+                ev.wdt_feed_count = wdt.feed_count;
+                ev.wdt_paused = wdt.paused;
+                snprintf(ev.wdt_mode, sizeof(ev.wdt_mode), "%s", wdt_mode_name(wdt.mode));
                 blackbox_capture(blackbox_dir, &shm, &ev);
 
                 if (ota.state == IPC_OTA_TRIAL &&
@@ -499,7 +549,7 @@ int main(int argc, char** argv) {
                     if (elapsed_sec >= trial_window_sec && trial_healthy_ticks >= 2) {
                         ota_on_trial_pass(state_dir, &ota);
                         publish_daemon_control(&shm, &ota, cmd_seq++, IPC_CMD_SELF_TEST_STOP,
-                                               wdt_fd >= 0 ? 1U : 0U, restarts, blackboxes,
+                                               wdt_hw_active, restarts, blackboxes,
                                                trial_window_sec, 0ULL, 0U);
                     }
                 }
@@ -512,9 +562,20 @@ int main(int argc, char** argv) {
                     hung_ns = hb_age_ns;
                 }
                 if (hung_ns >= hang_limit_ns) {
+                    wdt_pause(&wdt, "business_hang_fps_zero", now_ns);
                     fprintf(stderr,
-                            "[daemon] HANG DETECTED: pid=%ld FPS==0 or stale heartbeat for %lus (post-warmup); force-killing\n",
-                            (long)child_pid, (unsigned long)(hung_ns / 1000000000ULL));
+                            "[daemon] HANG DETECTED: pid=%ld FPS=%.2f hb_age=%lums hung=%lums "
+                            "npu_p99=%uus rec_q=%u rss=%uKB fds=%u soc=%.1fC npu=%.1fC; "
+                            "WDT paused, capturing blackbox & force-killing\n",
+                            (long)child_pid,
+                            has_tel ? tel_snap.fps : 0.0f,
+                            (unsigned long)(hb_age_ns / 1000000ULL),
+                            (unsigned long)(hung_ns / 1000000ULL),
+                            has_tel ? tel_snap.lat_npu.p99_us : 0U,
+                            has_tel ? tel_snap.rec_queue_depth : 0U,
+                            (rss_kb > 0U) ? rss_kb : last_rss_kb,
+                            (open_fds > 0U) ? open_fds : last_open_fds,
+                            tr.soc_temp_c, tr.npu_temp_c);
 
                     kill(child_pid, SIGKILL);
                     int status = 0;
@@ -531,7 +592,16 @@ int main(int argc, char** argv) {
                     strncpy(ev.ota_version, ota.slot_version[ota.active_slot], IPC_OTA_VERSION_MAX - 1);
                     ev.vm_rss_kb = (rss_kb > 0U) ? rss_kb : last_rss_kb;
                     ev.open_fds = (open_fds > 0U) ? open_fds : last_open_fds;
-                    ev.soc_temp_c = temp_c;
+                    ev.soc_temp_c = tr.soc_temp_c;
+                    ev.npu_temp_c = tr.npu_temp_c;
+                    ev.soc_temp_valid = tr.soc_valid;
+                    ev.npu_temp_valid = tr.npu_valid;
+                    ev.last_fps = has_tel ? tel_snap.fps : 0.0f;
+                    ev.npu_p99_us = has_tel ? tel_snap.lat_npu.p99_us : 0U;
+                    ev.rec_queue_depth = has_tel ? tel_snap.rec_queue_depth : 0U;
+                    ev.wdt_feed_count = wdt.feed_count;
+                    ev.wdt_paused = wdt.paused;
+                    snprintf(ev.wdt_mode, sizeof(ev.wdt_mode), "%s", wdt_mode_name(wdt.mode));
                     blackbox_capture(blackbox_dir, &shm, &ev);
 
                     if (ota.state == IPC_OTA_TRIAL &&
@@ -560,23 +630,52 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (csv_fp && (last_csv_ns == 0ULL || (now_ns - last_csv_ns) >= 1000000000ULL)) {
+            last_csv_ns = now_ns;
+            uint64_t hang_ms = (zero_fps_since_ns > 0ULL && now_ns >= zero_fps_since_ns)
+                                   ? ((now_ns - zero_fps_since_ns) / 1000000ULL)
+                                   : 0ULL;
+            fprintf(csv_fp,
+                    "%lu,%ld,%.2f,%.2f,%u,%u,%u,%u,%u,%u,%.1f,%d,%.1f,%d,%s,%lu,%d,%lu,%lu,%lu\n",
+                    (unsigned long)(now_ns / 1000000ULL),
+                    (long)child_pid,
+                    has_tel ? tel_snap.fps : 0.0f,
+                    has_tel ? tel_snap.stream_fps : 0.0f,
+                    has_tel ? tel_snap.lat_npu.p99_us : 0U,
+                    has_tel ? tel_snap.rec_queue_depth : 0U,
+                    rss_kb, open_fds,
+                    daemon_rss_kb, daemon_fds,
+                    tr.soc_temp_c, tr.soc_valid,
+                    tr.npu_temp_c, tr.npu_valid,
+                    wdt_mode_name(wdt.mode),
+                    (unsigned long)wdt.feed_count,
+                    wdt.paused,
+                    (unsigned long)hang_ms,
+                    (unsigned long)restarts,
+                    (unsigned long)blackboxes);
+            fflush(csv_fp);
+        }
+
         uint32_t rem = 0;
         if (ota.state == IPC_OTA_TRIAL) {
             uint64_t el = (now_ns >= trial_start_ns) ? ((now_ns - trial_start_ns) / 1000000000ULL) : 0ULL;
             rem = (el < trial_window_sec) ? (uint32_t)(trial_window_sec - el) : 0U;
         }
         publish_daemon_control(&shm, &ota, cmd_seq, IPC_CMD_NONE,
-                               wdt_fd >= 0 ? 1U : 0U, restarts, blackboxes,
+                               wdt_hw_active, restarts, blackboxes,
                                trial_window_sec, trial_start_ns, rem);
     }
 
-    stop_worker_gracefully(&child_pid, wdt_fd, grace_ms);
-
-    if (wdt_fd >= 0) {
-        const char v = 'V';
-        if (write(wdt_fd, &v, 1) < 0) {}
-        close(wdt_fd);
+    if (wdt.paused) {
+        (void)wdt_resume(&wdt, "daemon_shutdown", shm_mono_ns());
     }
+    stop_worker_gracefully(&child_pid, &wdt, grace_ms);
+
+    if (csv_fp) {
+        fflush(csv_fp);
+        fclose(csv_fp);
+    }
+    wdt_close_safe(&wdt);
     shm_bus_close(&shm);
     close(ep_fd);
     close(sig_fd);

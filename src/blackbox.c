@@ -174,7 +174,14 @@ int blackbox_capture(const char* blackbox_dir, const ShmBusHandle* shm,
         fprintf(mf, "ota_version=%s\n", info->ota_version);
         fprintf(mf, "vm_rss_kb=%u\n", info->vm_rss_kb);
         fprintf(mf, "open_fds=%u\n", info->open_fds);
-        fprintf(mf, "soc_temp_c=%.1f\n", info->soc_temp_c);
+        fprintf(mf, "soc_temp_c=%.1f (valid=%d)\n", info->soc_temp_c, info->soc_temp_valid);
+        fprintf(mf, "npu_temp_c=%.1f (valid=%d)\n", info->npu_temp_c, info->npu_temp_valid);
+        fprintf(mf, "last_fps=%.2f\n", info->last_fps);
+        fprintf(mf, "npu_p99_us=%u\n", info->npu_p99_us);
+        fprintf(mf, "rec_queue_depth=%u\n", info->rec_queue_depth);
+        fprintf(mf, "wdt_mode=%s\n", info->wdt_mode[0] ? info->wdt_mode : "UNKNOWN");
+        fprintf(mf, "wdt_feed_count=%lu\n", (unsigned long)info->wdt_feed_count);
+        fprintf(mf, "wdt_paused=%d\n", info->wdt_paused);
         if (shm && shm->region) {
             fprintf(mf, "dirty_read_drop_count=%lu\n",
                     (unsigned long)ipc_atomic_load_acq_u64(&shm->region->dirty_read_drop_count));

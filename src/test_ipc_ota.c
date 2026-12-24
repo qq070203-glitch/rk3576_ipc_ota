@@ -3,6 +3,7 @@
 #include "ota_manager.h"
 #include "sha256.h"
 #include "shm_bus.h"
+#include "sys_health.h"
 
 #include <assert.h>
 #include <dirent.h>
@@ -621,6 +622,201 @@ static void test_blackbox_stale_log_fallback(void) {
     printf("[PASS] test_blackbox_stale_log_fallback\n");
 }
 
+/* Helper to write a mock thermal_zoneN/{type,temp} under root. */
+static void write_mock_zone(const char* root, const char* zone, const char* type_str, const char* temp_str) {
+    char zdir[256], p[320];
+    snprintf(zdir, sizeof(zdir), "%s/%s", root, zone);
+    assert(mkdir(zdir, 0755) == 0);
+    snprintf(p, sizeof(p), "%s/type", zdir);
+    FILE* f = fopen(p, "w");
+    assert(f != NULL);
+    fprintf(f, "%s\n", type_str);
+    fclose(f);
+    snprintf(p, sizeof(p), "%s/temp", zdir);
+    f = fopen(p, "w");
+    assert(f != NULL);
+    fprintf(f, "%s\n", temp_str);
+    fclose(f);
+}
+
+/* Test 11: Dynamic thermal matching by type (soc-thermal/npu-thermal), missing & invalid guard. */
+static void test_thermal_dynamic_type_matching(void) {
+    char td[] = "/tmp/rk3576_th_XXXXXX";
+    assert(mkdtemp(td) != NULL);
+
+    /* Non-zero indices to prove matching is by `type`, never hardcoded thermal_zone0. */
+    write_mock_zone(td, "thermal_zone0", "gpu-thermal", "45000");
+    write_mock_zone(td, "thermal_zone3", "soc-thermal", "42500");
+    write_mock_zone(td, "thermal_zone7", "npu-thermal", "48250");
+
+    ThermalMonitor mon;
+    assert(thermal_monitor_init(&mon, td) == 2);
+    assert(mon.scanned_zones == 3U);
+    assert(mon.soc_matched == 1 && strcmp(mon.soc_zone, "thermal_zone3") == 0);
+    assert(mon.npu_matched == 1 && strcmp(mon.npu_zone, "thermal_zone7") == 0);
+
+    ThermalReading tr;
+    thermal_monitor_read(&mon, &tr);
+    assert(tr.soc_valid == 1 && tr.soc_temp_c > 42.4f && tr.soc_temp_c < 42.6f);
+    assert(tr.npu_valid == 1 && tr.npu_temp_c > 48.2f && tr.npu_temp_c < 48.3f);
+
+    /* Out-of-range temperature must be rejected (valid == 0, never silently trusted). */
+    char npu_temp[320];
+    snprintf(npu_temp, sizeof(npu_temp), "%s/thermal_zone7/temp", td);
+    FILE* f = fopen(npu_temp, "w");
+    assert(f != NULL);
+    fprintf(f, "999999\n");
+    fclose(f);
+    thermal_monitor_read(&mon, &tr);
+    assert(tr.soc_valid == 1);
+    assert(tr.npu_valid == 0);
+
+    /* Missing npu-thermal directory must report partial match (1/2) and npu_valid == 0. */
+    char td2[] = "/tmp/rk3576_th2_XXXXXX";
+    assert(mkdtemp(td2) != NULL);
+    write_mock_zone(td2, "thermal_zone1", "soc-thermal", "39100");
+    ThermalMonitor mon2;
+    assert(thermal_monitor_init(&mon2, td2) == 1);
+    assert(mon2.soc_matched == 1 && mon2.npu_matched == 0);
+    thermal_monitor_read(&mon2, &tr);
+    assert(tr.soc_valid == 1 && tr.npu_valid == 0);
+
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s %s", td, td2);
+    assert(system(cmd) == 0);
+    printf("[PASS] test_thermal_dynamic_type_matching\n");
+}
+
+/* Test 12: Watchdog dry-run feed cadence, hang pause (skip feeds), resume & safe close. */
+static void test_wdt_dry_run_pause_resume(void) {
+    WdtConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.dev_path = "/dev/nonexistent_wdt";
+    cfg.requested_mode = WDT_MODE_DRY_RUN;
+    cfg.timeout_sec = 15U;
+    cfg.feed_interval_ms = 1000U;
+
+    WdtController wdt;
+    uint64_t t = 1000000000ULL;
+    assert(wdt_init(&wdt, &cfg, t) == 0);
+    assert(wdt.mode == WDT_MODE_DRY_RUN);
+    assert(wdt.actual_timeout_sec == 15U);
+
+    /* First feed succeeds; feed 500ms later skipped; feed 1000ms later succeeds. */
+    assert(wdt_feed(&wdt, t + 100000000ULL, 0) == 1);
+    assert(wdt.feed_count == 1ULL);
+    assert(wdt_feed(&wdt, t + 600000000ULL, 0) == 0);
+    assert(wdt.feed_count == 1ULL);
+    assert(wdt_feed(&wdt, t + 1100000000ULL, 0) == 1);
+    assert(wdt.feed_count == 2ULL);
+
+    /* Pause during business hang: feeds must be skipped and counted. */
+    wdt_pause(&wdt, "unit_test_hang", t + 1200000000ULL);
+    assert(wdt.paused == 1);
+    assert(wdt_feed(&wdt, t + 2500000000ULL, 0) == 0);
+    assert(wdt_feed(&wdt, t + 3500000000ULL, 1) == 0);
+    assert(wdt.feed_count == 2ULL);
+    assert(wdt.paused_skip_count == 2ULL);
+
+    /* Resume after recovery: immediately performs a keepalive feed. */
+    assert(wdt_resume(&wdt, "unit_test_recovered", t + 3600000000ULL) == 1);
+    assert(wdt.paused == 0);
+    assert(wdt.feed_count == 3ULL);
+
+    wdt_close_safe(&wdt);
+    assert(wdt.mode == WDT_MODE_DISABLED);
+    printf("[PASS] test_wdt_dry_run_pause_resume\n");
+}
+
+/* Test 13: Hardware WDT refuses silent downgrade on open error unless allow_fallback=1. */
+static void test_wdt_no_silent_downgrade(void) {
+    WdtConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.dev_path = "/dev/rk3576_definitely_missing_wdt";
+    cfg.requested_mode = WDT_MODE_HARDWARE;
+    cfg.allow_fallback = 0;
+    cfg.timeout_sec = 15U;
+    cfg.feed_interval_ms = 1000U;
+
+    WdtController wdt;
+    assert(wdt_init(&wdt, &cfg, shm_mono_ns()) == -ENOENT);
+    assert(wdt.mode == WDT_MODE_DISABLED);
+
+    cfg.allow_fallback = 1;
+    assert(wdt_init(&wdt, &cfg, shm_mono_ns()) == 0);
+    assert(wdt.mode == WDT_MODE_DRY_RUN);
+    wdt_close_safe(&wdt);
+    printf("[PASS] test_wdt_no_silent_downgrade\n");
+}
+
+/* Test 14: Blackbox meta.txt records dual thermal zones, NPU P99, rec queue, and WDT state. */
+static void test_blackbox_thermal_and_wdt_fields(void) {
+    char name[64];
+    make_shm_name(name, sizeof(name), "t14");
+    shm_unlink(name);
+
+    ShmBusHandle rw;
+    assert(shm_bus_open_create(&rw, name) == 0);
+    assert(shm_log_append(&rw, IPC_LOG_ERROR, "hang detected on test worker") == 0);
+
+    char td[] = "/tmp/rk3576_bb14_XXXXXX";
+    assert(mkdtemp(td) != NULL);
+
+    BlackboxEventInfo info;
+    memset(&info, 0, sizeof(info));
+    info.crash_seq = 1;
+    info.child_pid = 3001;
+    info.signal_num = SIGKILL;
+    info.killed_for_hang = 1;
+    info.ota_active_slot = IPC_OTA_SLOT_A;
+    strncpy(info.ota_version, "1.0.0", IPC_OTA_VERSION_MAX - 1);
+    info.vm_rss_kb = 12345;
+    info.open_fds = 48;
+    info.soc_temp_c = 41.6f;
+    info.npu_temp_c = 42.1f;
+    info.soc_temp_valid = 1;
+    info.npu_temp_valid = 1;
+    info.last_fps = 0.0f;
+    info.npu_p99_us = 38500U;
+    info.rec_queue_depth = 7U;
+    info.wdt_feed_count = 42ULL;
+    info.wdt_paused = 1;
+    snprintf(info.wdt_mode, sizeof(info.wdt_mode), "HARDWARE");
+    assert(blackbox_capture(td, &rw, &info) == 0);
+
+    DIR* d = opendir(td);
+    assert(d != NULL);
+    struct dirent* ent;
+    int found = 0;
+    while ((ent = readdir(d)) != NULL) {
+        if (strncmp(ent->d_name, "crash_", 6) != 0) continue;
+        char meta_path[512];
+        snprintf(meta_path, sizeof(meta_path), "%s/%s/meta.txt", td, ent->d_name);
+        FILE* fp = fopen(meta_path, "r");
+        assert(fp != NULL);
+        char buf[2048];
+        size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+        fclose(fp);
+        buf[n] = '\0';
+        assert(strstr(buf, "soc_temp_c=41.6 (valid=1)") != NULL);
+        assert(strstr(buf, "npu_temp_c=42.1 (valid=1)") != NULL);
+        assert(strstr(buf, "npu_p99_us=38500") != NULL);
+        assert(strstr(buf, "rec_queue_depth=7") != NULL);
+        assert(strstr(buf, "wdt_mode=HARDWARE") != NULL);
+        assert(strstr(buf, "wdt_paused=1") != NULL);
+        found = 1;
+    }
+    closedir(d);
+    assert(found == 1);
+
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", td);
+    assert(system(cmd) == 0);
+    shm_bus_close(&rw);
+    shm_unlink(name);
+    printf("[PASS] test_blackbox_thermal_and_wdt_fields\n");
+}
+
 int main(void) {
     test_four_rings_roundtrip();
     test_reconnect_seq_continuation();
@@ -632,6 +828,10 @@ int main(void) {
     test_blackbox_quota_and_contents();
     test_log_ring_read_recent_and_wrap();
     test_blackbox_stale_log_fallback();
-    printf("[ALL PASS] 10/10 tests succeeded\n");
+    test_thermal_dynamic_type_matching();
+    test_wdt_dry_run_pause_resume();
+    test_wdt_no_silent_downgrade();
+    test_blackbox_thermal_and_wdt_fields();
+    printf("[ALL PASS] 14/14 tests succeeded\n");
     return 0;
 }
