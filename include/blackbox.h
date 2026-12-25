@@ -20,6 +20,15 @@ typedef struct BlackboxEventInfo {
     uint32_t vm_rss_kb;
     uint32_t open_fds;
     float    soc_temp_c;
+    float    npu_temp_c;
+    int      soc_temp_valid;
+    int      npu_temp_valid;
+    float    last_fps;
+    uint32_t npu_p99_us;
+    uint32_t rec_queue_depth;
+    uint64_t wdt_feed_count;
+    int      wdt_paused;
+    char     wdt_mode[16];
 } BlackboxEventInfo;
 
 /* Lightweight quota-bounded crash blackbox (NO raw Core Dump):

@@ -90,6 +90,8 @@ int ota_save_rollback_incident(const char* incidents_dir, const OtaStateRecord* 
 
 /* Returns 1 if rollback was triggered, 0 if trial still pending, <0 on error. */
 int ota_on_trial_failure(const char* ota_root, const char* state_dir, OtaStateRecord* rec);
+/* Force immediate rollback + blacklist when the 30s trial window expires without passing health check. */
+int ota_on_trial_timeout(const char* ota_root, const char* state_dir, OtaStateRecord* rec);
 int ota_on_trial_pass(const char* state_dir, OtaStateRecord* rec);
 
 #endif /* RK3576_OTA_MANAGER_H_ */

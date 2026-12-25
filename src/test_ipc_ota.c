@@ -1,8 +1,10 @@
 #define _GNU_SOURCE
 #include "blackbox.h"
+#include "ota_crypto_net.h"
 #include "ota_manager.h"
 #include "sha256.h"
 #include "shm_bus.h"
+#include "sys_health.h"
 
 #include <assert.h>
 #include <dirent.h>
@@ -621,6 +623,516 @@ static void test_blackbox_stale_log_fallback(void) {
     printf("[PASS] test_blackbox_stale_log_fallback\n");
 }
 
+/* Helper to write a mock thermal_zoneN/{type,temp} under root. */
+static void write_mock_zone(const char* root, const char* zone, const char* type_str, const char* temp_str) {
+    char zdir[256], p[320];
+    snprintf(zdir, sizeof(zdir), "%s/%s", root, zone);
+    assert(mkdir(zdir, 0755) == 0);
+    snprintf(p, sizeof(p), "%s/type", zdir);
+    FILE* f = fopen(p, "w");
+    assert(f != NULL);
+    fprintf(f, "%s\n", type_str);
+    fclose(f);
+    snprintf(p, sizeof(p), "%s/temp", zdir);
+    f = fopen(p, "w");
+    assert(f != NULL);
+    fprintf(f, "%s\n", temp_str);
+    fclose(f);
+}
+
+/* Test 11: Dynamic thermal matching by type (soc-thermal/npu-thermal), missing & invalid guard. */
+static void test_thermal_dynamic_type_matching(void) {
+    char td[] = "/tmp/rk3576_th_XXXXXX";
+    assert(mkdtemp(td) != NULL);
+
+    /* Non-zero indices to prove matching is by `type`, never hardcoded thermal_zone0. */
+    write_mock_zone(td, "thermal_zone0", "gpu-thermal", "45000");
+    write_mock_zone(td, "thermal_zone3", "soc-thermal", "42500");
+    write_mock_zone(td, "thermal_zone7", "npu-thermal", "48250");
+
+    ThermalMonitor mon;
+    assert(thermal_monitor_init(&mon, td) == 2);
+    assert(mon.scanned_zones == 3U);
+    assert(mon.soc_matched == 1 && strcmp(mon.soc_zone, "thermal_zone3") == 0);
+    assert(mon.npu_matched == 1 && strcmp(mon.npu_zone, "thermal_zone7") == 0);
+
+    ThermalReading tr;
+    thermal_monitor_read(&mon, &tr);
+    assert(tr.soc_valid == 1 && tr.soc_temp_c > 42.4f && tr.soc_temp_c < 42.6f);
+    assert(tr.npu_valid == 1 && tr.npu_temp_c > 48.2f && tr.npu_temp_c < 48.3f);
+
+    /* Out-of-range temperature must be rejected (valid == 0, never silently trusted). */
+    char npu_temp[320];
+    snprintf(npu_temp, sizeof(npu_temp), "%s/thermal_zone7/temp", td);
+    FILE* f = fopen(npu_temp, "w");
+    assert(f != NULL);
+    fprintf(f, "999999\n");
+    fclose(f);
+    thermal_monitor_read(&mon, &tr);
+    assert(tr.soc_valid == 1);
+    assert(tr.npu_valid == 0);
+
+    /* Missing npu-thermal directory must report partial match (1/2) and npu_valid == 0. */
+    char td2[] = "/tmp/rk3576_th2_XXXXXX";
+    assert(mkdtemp(td2) != NULL);
+    write_mock_zone(td2, "thermal_zone1", "soc-thermal", "39100");
+    ThermalMonitor mon2;
+    assert(thermal_monitor_init(&mon2, td2) == 1);
+    assert(mon2.soc_matched == 1 && mon2.npu_matched == 0);
+    thermal_monitor_read(&mon2, &tr);
+    assert(tr.soc_valid == 1 && tr.npu_valid == 0);
+
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s %s", td, td2);
+    assert(system(cmd) == 0);
+    printf("[PASS] test_thermal_dynamic_type_matching\n");
+}
+
+/* Test 12: Watchdog dry-run feed cadence, hang pause (skip feeds), resume & safe close. */
+static void test_wdt_dry_run_pause_resume(void) {
+    WdtConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.dev_path = "/dev/nonexistent_wdt";
+    cfg.requested_mode = WDT_MODE_DRY_RUN;
+    cfg.timeout_sec = 15U;
+    cfg.feed_interval_ms = 1000U;
+
+    WdtController wdt;
+    uint64_t t = 1000000000ULL;
+    assert(wdt_init(&wdt, &cfg, t) == 0);
+    assert(wdt.mode == WDT_MODE_DRY_RUN);
+    assert(wdt.actual_timeout_sec == 15U);
+
+    /* First feed succeeds; feed 500ms later skipped; feed 1000ms later succeeds. */
+    assert(wdt_feed(&wdt, t + 100000000ULL, 0) == 1);
+    assert(wdt.feed_count == 1ULL);
+    assert(wdt_feed(&wdt, t + 600000000ULL, 0) == 0);
+    assert(wdt.feed_count == 1ULL);
+    assert(wdt_feed(&wdt, t + 1100000000ULL, 0) == 1);
+    assert(wdt.feed_count == 2ULL);
+
+    /* Pause during business hang: feeds must be skipped and counted. */
+    wdt_pause(&wdt, "unit_test_hang", t + 1200000000ULL);
+    assert(wdt.paused == 1);
+    assert(wdt_feed(&wdt, t + 2500000000ULL, 0) == 0);
+    assert(wdt_feed(&wdt, t + 3500000000ULL, 1) == 0);
+    assert(wdt.feed_count == 2ULL);
+    assert(wdt.paused_skip_count == 2ULL);
+
+    /* Resume after recovery: immediately performs a keepalive feed. */
+    assert(wdt_resume(&wdt, "unit_test_recovered", t + 3600000000ULL) == 1);
+    assert(wdt.paused == 0);
+    assert(wdt.feed_count == 3ULL);
+
+    wdt_close_safe(&wdt);
+    assert(wdt.mode == WDT_MODE_DISABLED);
+    printf("[PASS] test_wdt_dry_run_pause_resume\n");
+}
+
+/* Test 13: Hardware WDT refuses silent downgrade on open error unless allow_fallback=1. */
+static void test_wdt_no_silent_downgrade(void) {
+    WdtConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.dev_path = "/dev/rk3576_definitely_missing_wdt";
+    cfg.requested_mode = WDT_MODE_HARDWARE;
+    cfg.allow_fallback = 0;
+    cfg.timeout_sec = 15U;
+    cfg.feed_interval_ms = 1000U;
+
+    WdtController wdt;
+    assert(wdt_init(&wdt, &cfg, shm_mono_ns()) == -ENOENT);
+    assert(wdt.mode == WDT_MODE_DISABLED);
+
+    cfg.allow_fallback = 1;
+    assert(wdt_init(&wdt, &cfg, shm_mono_ns()) == 0);
+    assert(wdt.mode == WDT_MODE_DRY_RUN);
+    wdt_close_safe(&wdt);
+    printf("[PASS] test_wdt_no_silent_downgrade\n");
+}
+
+/* Test 14: Blackbox meta.txt records dual thermal zones, NPU P99, rec queue, and WDT state. */
+static void test_blackbox_thermal_and_wdt_fields(void) {
+    char name[64];
+    make_shm_name(name, sizeof(name), "t14");
+    shm_unlink(name);
+
+    ShmBusHandle rw;
+    assert(shm_bus_open_create(&rw, name) == 0);
+    assert(shm_log_append(&rw, IPC_LOG_ERROR, "hang detected on test worker") == 0);
+
+    char td[] = "/tmp/rk3576_bb14_XXXXXX";
+    assert(mkdtemp(td) != NULL);
+
+    BlackboxEventInfo info;
+    memset(&info, 0, sizeof(info));
+    info.crash_seq = 1;
+    info.child_pid = 3001;
+    info.signal_num = SIGKILL;
+    info.killed_for_hang = 1;
+    info.ota_active_slot = IPC_OTA_SLOT_A;
+    strncpy(info.ota_version, "1.0.0", IPC_OTA_VERSION_MAX - 1);
+    info.vm_rss_kb = 12345;
+    info.open_fds = 48;
+    info.soc_temp_c = 41.6f;
+    info.npu_temp_c = 42.1f;
+    info.soc_temp_valid = 1;
+    info.npu_temp_valid = 1;
+    info.last_fps = 0.0f;
+    info.npu_p99_us = 38500U;
+    info.rec_queue_depth = 7U;
+    info.wdt_feed_count = 42ULL;
+    info.wdt_paused = 1;
+    snprintf(info.wdt_mode, sizeof(info.wdt_mode), "HARDWARE");
+    assert(blackbox_capture(td, &rw, &info) == 0);
+
+    DIR* d = opendir(td);
+    assert(d != NULL);
+    struct dirent* ent;
+    int found = 0;
+    while ((ent = readdir(d)) != NULL) {
+        if (strncmp(ent->d_name, "crash_", 6) != 0) continue;
+        char meta_path[512];
+        snprintf(meta_path, sizeof(meta_path), "%s/%s/meta.txt", td, ent->d_name);
+        FILE* fp = fopen(meta_path, "r");
+        assert(fp != NULL);
+        char buf[2048];
+        size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+        fclose(fp);
+        buf[n] = '\0';
+        assert(strstr(buf, "soc_temp_c=41.6 (valid=1)") != NULL);
+        assert(strstr(buf, "npu_temp_c=42.1 (valid=1)") != NULL);
+        assert(strstr(buf, "npu_p99_us=38500") != NULL);
+        assert(strstr(buf, "rec_queue_depth=7") != NULL);
+        assert(strstr(buf, "wdt_mode=HARDWARE") != NULL);
+        assert(strstr(buf, "wdt_paused=1") != NULL);
+        found = 1;
+    }
+    closedir(d);
+    assert(found == 1);
+
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", td);
+    assert(system(cmd) == 0);
+    shm_bus_close(&rw);
+    shm_unlink(name);
+    printf("[PASS] test_blackbox_thermal_and_wdt_fields\n");
+}
+
+/* Test 15: Ed25519 signature verification & strict tamper/fake-sig discard. */
+static void test_ed25519_verify_and_tamper_reject(void) {
+    char td[] = "/tmp/rk3576_ed25519_XXXXXX";
+    assert(mkdtemp(td) != NULL);
+
+    char priv[256], pub[256], priv2[256], pub2[256], art[256], sig[256], bad_art[256], bad_sig[256];
+    snprintf(priv, sizeof(priv), "%s/ed_priv.pem", td);
+    snprintf(pub, sizeof(pub), "%s/ed_pub.pem", td);
+    snprintf(priv2, sizeof(priv2), "%s/ed_priv2.pem", td);
+    snprintf(pub2, sizeof(pub2), "%s/ed_pub2.pem", td);
+    snprintf(art, sizeof(art), "%s/firmware.bin", td);
+    snprintf(sig, sizeof(sig), "%s/firmware.sig", td);
+    snprintf(bad_art, sizeof(bad_art), "%s/firmware_tampered.bin", td);
+    snprintf(bad_sig, sizeof(bad_sig), "%s/firmware_bad.sig", td);
+
+    FILE* fp = fopen(art, "wb");
+    assert(fp != NULL);
+    fprintf(fp, "RK3576-OTA-PAYLOAD-V2-AUTHENTIC-BINARY-CONTENT-1234567890");
+    fclose(fp);
+
+    char sha[65];
+    assert(sha256_file_hex(art, sha) == 0);
+
+    char cmd[4096];
+    snprintf(cmd, sizeof(cmd),
+             "openssl genpkey -algorithm ED25519 -out %s 2>/dev/null && "
+             "openssl pkey -in %s -pubout -out %s 2>/dev/null && "
+             "openssl genpkey -algorithm ED25519 -out %s 2>/dev/null && "
+             "openssl pkey -in %s -pubout -out %s 2>/dev/null && "
+             "openssl pkeyutl -sign -inkey %s -rawin -in %s -out %s 2>/dev/null",
+             priv, priv, pub, priv2, priv2, pub2, priv, art, sig);
+    assert(system(cmd) == 0);
+
+#ifdef HAVE_OPENSSL
+    /* 1. Valid SHA-256 + Ed25519 passes and preserves file. */
+    assert(ota_verify_artifact_strict(art, sha, pub, sig, 1) == 0);
+    assert_file_exists(art);
+
+    /* 2. Wrong public key fails and discards file. */
+    snprintf(cmd, sizeof(cmd), "cp %s %s", art, bad_art);
+    assert(system(cmd) == 0);
+    assert(ota_verify_artifact_strict(bad_art, sha, pub2, sig, 1) < 0);
+    assert_file_absent(bad_art);
+
+    /* 3. Tampered 1 byte fails and discards file. */
+    snprintf(cmd, sizeof(cmd), "cp %s %s", art, bad_art);
+    assert(system(cmd) == 0);
+    FILE* tf = fopen(bad_art, "r+b");
+    assert(tf != NULL);
+    fputc('X', tf);
+    fclose(tf);
+    assert(ota_verify_artifact_strict(bad_art, NULL, pub, sig, 1) < 0);
+    assert_file_absent(bad_art);
+
+    /* 4. Corrupted signature fails and discards file. */
+    snprintf(cmd, sizeof(cmd), "cp %s %s && cp %s %s", art, bad_art, sig, bad_sig);
+    assert(system(cmd) == 0);
+    FILE* sf = fopen(bad_sig, "r+b");
+    assert(sf != NULL);
+    int b0 = fgetc(sf);
+    rewind(sf);
+    fputc(b0 ^ 0xFF, sf);
+    fclose(sf);
+    assert(ota_verify_artifact_strict(bad_art, sha, pub, bad_sig, 1) < 0);
+    assert_file_absent(bad_art);
+#else
+    assert(ota_verify_ed25519_file(art, pub, sig) == -ENOTSUP);
+#endif
+
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", td);
+    assert(system(cmd) == 0);
+    printf("[PASS] test_ed25519_verify_and_tamper_reject\n");
+}
+
+/* Test 16: bsdiff/bspatch delta synthesis + Ed25519 verified atomic stage. */
+static void test_bspatch_delta_and_verified_stage(void) {
+    char td[] = "/tmp/rk3576_bspatch_XXXXXX";
+    assert(mkdtemp(td) != NULL);
+
+    char slots[256], state[256], old_app[320], v2_bin[256], patch[256], priv[256], pub[256], sig[256];
+    snprintf(slots, sizeof(slots), "%s/slots", td);
+    snprintf(state, sizeof(state), "%s/state", td);
+    snprintf(old_app, sizeof(old_app), "%s/slot_a/app", slots);
+    snprintf(v2_bin, sizeof(v2_bin), "%s/app_v2.bin", td);
+    snprintf(patch, sizeof(patch), "%s/v1_to_v2.patch", td);
+    snprintf(priv, sizeof(priv), "%s/ed_priv.pem", td);
+    snprintf(pub, sizeof(pub), "%s/ed_pub.pem", td);
+    snprintf(sig, sizeof(sig), "%s/app_v2.sig", td);
+
+    assert(ota_state_init(slots, state, "1.0.0", "0.0.0") == 0);
+
+    FILE* f1 = fopen(old_app, "wb");
+    assert(f1 != NULL);
+    for (int i = 0; i < 4096; ++i) fprintf(f1, "V1_LINE_%04d_RK3576_EDGE_VISION\n", i);
+    fclose(f1);
+    chmod(old_app, 0755);
+
+    FILE* f2 = fopen(v2_bin, "wb");
+    assert(f2 != NULL);
+    for (int i = 0; i < 4096; ++i) {
+        fprintf(f2, "%s_%04d_RK3576_EDGE_VISION\n", (i % 10 == 0) ? "V2_PATCHED" : "V1_LINE", i);
+    }
+    fclose(f2);
+
+    char sha_v2[65];
+    assert(sha256_file_hex(v2_bin, sha_v2) == 0);
+
+    char cmd[4096];
+    snprintf(cmd, sizeof(cmd),
+             "bsdiff %s %s %s && "
+             "openssl genpkey -algorithm ED25519 -out %s 2>/dev/null && "
+             "openssl pkey -in %s -pubout -out %s 2>/dev/null && "
+             "openssl pkeyutl -sign -inkey %s -rawin -in %s -out %s 2>/dev/null",
+             old_app, v2_bin, patch, priv, priv, pub, priv, v2_bin, sig);
+    assert(system(cmd) == 0);
+
+#ifdef HAVE_OPENSSL
+    /* Valid delta patch + Ed25519 stages cleanly into slot_b. */
+    assert(ota_stage_verified_update(slots, state, "2.0.0", NULL, patch, sha_v2, pub, sig) == 0);
+
+    char slot_b_app[320], actual_sha[65];
+    snprintf(slot_b_app, sizeof(slot_b_app), "%s/slot_b/app", slots);
+    assert(sha256_file_hex(slot_b_app, actual_sha) == 0);
+    assert(strcmp(actual_sha, sha_v2) == 0);
+
+    OtaStagedRecord staged;
+    assert(ota_load_staged(state, &staged) == 0);
+    assert(staged.target_slot == IPC_OTA_SLOT_B && strcmp(staged.new_version, "2.0.0") == 0);
+
+    /* Tampered SHA must reject before staging. */
+    assert(ota_stage_verified_update(slots, state, "2.0.1", NULL, patch,
+                                     "0000000000000000000000000000000000000000000000000000000000000000",
+                                     pub, sig) < 0);
+#endif
+
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", td);
+    assert(system(cmd) == 0);
+    printf("[PASS] test_bspatch_delta_and_verified_stage\n");
+}
+
+/* Test 17: libcurl HTTPS + HTTP Range (206) resume verification with TLS CA cert. */
+static void test_libcurl_https_range_resume(void) {
+#ifdef HAVE_CURL
+    char td[] = "/tmp/rk3576_https_XXXXXX";
+    assert(mkdtemp(td) != NULL);
+
+    char payload[256], cert[256], key[256], srv_py[256], port_file[256], dst[256], part[280];
+    snprintf(payload, sizeof(payload), "%s/pkg.bin", td);
+    snprintf(cert, sizeof(cert), "%s/cert.pem", td);
+    snprintf(key, sizeof(key), "%s/key.pem", td);
+    snprintf(srv_py, sizeof(srv_py), "%s/https_range_srv.py", td);
+    snprintf(port_file, sizeof(port_file), "%s/port.txt", td);
+    snprintf(dst, sizeof(dst), "%s/downloaded.bin", td);
+    snprintf(part, sizeof(part), "%s.part", dst);
+
+    /* Create 256 KB deterministic payload. */
+    FILE* pf = fopen(payload, "wb");
+    assert(pf != NULL);
+    for (int i = 0; i < 262144; ++i) fputc((i * 31 + 7) & 0xFF, pf);
+    fclose(pf);
+
+    char expected_sha[65];
+    assert(sha256_file_hex(payload, expected_sha) == 0);
+
+    /* Pre-populate first 100 KB into .part to simulate interrupted download. */
+    FILE* in = fopen(payload, "rb");
+    FILE* out = fopen(part, "wb");
+    assert(in && out);
+    uint8_t buf[4096];
+    size_t rem = 102400;
+    while (rem > 0) {
+        size_t chunk = rem < sizeof(buf) ? rem : sizeof(buf);
+        assert(fread(buf, 1, chunk, in) == chunk);
+        assert(fwrite(buf, 1, chunk, out) == chunk);
+        rem -= chunk;
+    }
+    fclose(in);
+    fclose(out);
+
+    /* Generate self-signed TLS cert with SAN=IP:127.0.0.1,DNS:localhost. */
+    char cmd[1024];
+    snprintf(cmd, sizeof(cmd),
+             "openssl req -x509 -newkey rsa:2048 -keyout %s -out %s -days 1 -nodes "
+             "-subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' 2>/dev/null",
+             key, cert);
+    assert(system(cmd) == 0);
+
+    FILE* py = fopen(srv_py, "w");
+    assert(py != NULL);
+    fprintf(py,
+            "import http.server, ssl, os, sys\n"
+            "data = open(sys.argv[1], 'rb').read()\n"
+            "class H(http.server.BaseHTTPRequestHandler):\n"
+            "    def log_message(self, *a): pass\n"
+            "    def do_GET(self):\n"
+            "        rng = self.headers.get('Range')\n"
+            "        if rng and rng.startswith('bytes='):\n"
+            "            s = int(rng.split('=')[1].split('-')[0])\n"
+            "            body = data[s:]\n"
+            "            self.send_response(206)\n"
+            "            self.send_header('Content-Range', f'bytes {s}-{len(data)-1}/{len(data)}')\n"
+            "            self.send_header('Content-Length', str(len(body)))\n"
+            "            self.end_headers()\n"
+            "            self.wfile.write(body)\n"
+            "        else:\n"
+            "            self.send_response(200)\n"
+            "            self.send_header('Content-Length', str(len(data)))\n"
+            "            self.end_headers()\n"
+            "            self.wfile.write(data)\n"
+            "srv = http.server.HTTPServer(('127.0.0.1', 0), H)\n"
+            "ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\n"
+            "ctx.load_cert_chain(sys.argv[2], sys.argv[3])\n"
+            "srv.socket = ctx.wrap_socket(srv.socket, server_side=True)\n"
+            "open(sys.argv[4], 'w').write(str(srv.server_address[1]))\n"
+            "srv.handle_request()\n");
+    fclose(py);
+
+    pid_t spid = fork();
+    assert(spid >= 0);
+    if (spid == 0) {
+        execlp("python3", "python3", srv_py, payload, cert, key, port_file, NULL);
+        _exit(127);
+    }
+
+    int port = 0;
+    for (int i = 0; i < 50; ++i) {
+        FILE* pfp = fopen(port_file, "r");
+        if (pfp) {
+            if (fscanf(pfp, "%d", &port) == 1 && port > 0) {
+                fclose(pfp);
+                break;
+            }
+            fclose(pfp);
+        }
+        usleep(50000);
+    }
+    assert(port > 0);
+
+    char url[256];
+    snprintf(url, sizeof(url), "https://127.0.0.1:%d/pkg.bin", port);
+    OtaDownloadOptions opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.url = url;
+    opts.dst_path = dst;
+    opts.ca_cert_path = cert;
+    opts.max_retries = 2;
+
+    OtaDownloadStats st;
+    assert(ota_download_resume(&opts, &st) == 0);
+    assert(st.http_code == 206L);
+    assert(st.used_range_resume == 1);
+    assert(st.resumed_from_bytes == 102400ULL);
+    assert(st.total_bytes == 262144ULL);
+
+    char actual_sha[65];
+    assert(sha256_file_hex(dst, actual_sha) == 0);
+    assert(strcmp(actual_sha, expected_sha) == 0);
+
+    int wst = 0;
+    waitpid(spid, &wst, 0);
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", td);
+    assert(system(cmd) == 0);
+    printf("[PASS] test_libcurl_https_range_resume (HTTP 206 resumed=%lu/%luB)\n",
+           (unsigned long)st.resumed_from_bytes, (unsigned long)st.total_bytes);
+#else
+    OtaDownloadOptions opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.url = "https://127.0.0.1/pkg.bin";
+    opts.dst_path = "/tmp/unused.bin";
+    assert(ota_download_resume(&opts, NULL) == -ENOTSUP);
+    printf("[PASS] test_libcurl_https_range_resume (ENOTSUP without curl)\n");
+#endif
+}
+
+/* Test 18: 30s OTA trial timeout triggers immediate atomic rollback + blacklist. */
+static void test_ota_trial_timeout_rollback(void) {
+    char td[] = "/tmp/rk3576_to_XXXXXX";
+    assert(mkdtemp(td) != NULL);
+
+    char slots[256], state[256], art[256], cur_link[300], target[64];
+    snprintf(slots, sizeof(slots), "%s/slots", td);
+    snprintf(state, sizeof(state), "%s/state", td);
+    snprintf(art, sizeof(art), "%s/app_bad.bin", td);
+    snprintf(cur_link, sizeof(cur_link), "%s/current", slots);
+
+    FILE* fp = fopen(art, "wb");
+    assert(fp != NULL);
+    fprintf(fp, "bad-v3-payload");
+    fclose(fp);
+
+    assert(ota_state_init(slots, state, "1.0.0", "0.0.0") == 0);
+    assert(ota_stage_update(slots, state, "3.0.0-timeout", art, NULL) == 0);
+    OtaStagedRecord staged;
+    OtaStateRecord rec;
+    assert(ota_load_staged(state, &staged) == 0);
+    assert(ota_state_load(state, &rec) == 0);
+    assert(ota_commit_staged(slots, state, &staged, &rec) == 0);
+    assert(rec.active_slot == IPC_OTA_SLOT_B && rec.state == IPC_OTA_TRIAL);
+
+    /* Simulate 30s trial window expiring without passing health check. */
+    assert(ota_on_trial_timeout(slots, state, &rec) == 1);
+    assert(rec.active_slot == IPC_OTA_SLOT_A && rec.state == IPC_OTA_COMMITTED);
+    assert(ota_is_blacklisted(&rec, "3.0.0-timeout") == 1);
+
+    ssize_t ln = readlink(cur_link, target, sizeof(target) - 1);
+    assert(ln > 0);
+    target[ln] = '\0';
+    assert(strcmp(target, "slot_a") == 0);
+
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", td);
+    assert(system(cmd) == 0);
+    printf("[PASS] test_ota_trial_timeout_rollback\n");
+}
+
 int main(void) {
     test_four_rings_roundtrip();
     test_reconnect_seq_continuation();
@@ -632,6 +1144,14 @@ int main(void) {
     test_blackbox_quota_and_contents();
     test_log_ring_read_recent_and_wrap();
     test_blackbox_stale_log_fallback();
-    printf("[ALL PASS] 10/10 tests succeeded\n");
+    test_thermal_dynamic_type_matching();
+    test_wdt_dry_run_pause_resume();
+    test_wdt_no_silent_downgrade();
+    test_blackbox_thermal_and_wdt_fields();
+    test_ed25519_verify_and_tamper_reject();
+    test_bspatch_delta_and_verified_stage();
+    test_libcurl_https_range_resume();
+    test_ota_trial_timeout_rollback();
+    printf("[ALL PASS] 18/18 tests succeeded\n");
     return 0;
 }
