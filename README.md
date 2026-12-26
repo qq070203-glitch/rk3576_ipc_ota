@@ -29,7 +29,8 @@
 
 | 指标维度 | 实测结果 | 对比 / 关键结论 | 报告 |
 | :--- | :--- | :--- | :--- |
-| **`1 KB` 无锁 SHM 延迟与吞吐** | 单向 P99 **`0.65 µs`** · **`4.076 GB/s`** | 延迟较 `pipe` 低 **18.3×**、较 `uds` 低 **23.1×** | [stage5_shm](docs/stage5_shm_bus_report.md) |
+| **`1 KB` 无锁 SHM 延迟与吞吐** | 单向 P99 **`0.64–0.65 µs`** · **`4.08–4.29 GB/s`** | 延迟较 `pipe` 低 **18×**、较 `uds` 低 **22–23×** | [stage5_shm](docs/stage5_shm_bus_report.md) |
+| **查表 `ipc_crc32()`（v1.0.1 A72）** | **`0.223–0.245 GB/s`** · `296 B` P99 **`3.82 µs`** | 较逐位基线（`0.061–0.065 GB/s`）提速 **3.66×–3.77×** | [stage5_shm](docs/stage5_shm_bus_report.md) |
 | **`64 KB / 1 MB` 吞吐与尾延迟** | **`5.030 GB/s`**（64 KB）/ **`4.320 GB/s`**（1 MB） | `1 MB` P99 `142.76 µs` vs `pipe 839.30 µs`（**5.9×**） | [stage5_shm](docs/stage5_shm_bus_report.md) |
 | **强杀写进程零死锁（`SIGKILL`）** | **`0 µs`** 返回 `-11 (-EAGAIN)` | `dirty_read_drop_count=1`，重连自 `seq=3` 续写 | [stage5_shm](docs/stage5_shm_bus_report.md) |
 | **假死检测与硬件 WDT 自愈** | `SIGSTOP` 精确 **`5,022 ms`** 触发 | 停喂 → 黑匣子 `7,588 B` → 强杀 → `100 ms` 退避拉起 | [stage3_step1](docs/stage3_step1_acceptance_report.md) |
@@ -42,8 +43,10 @@
 
 > 所有图表由零依赖脚本 [`bench/generate_charts.py`](bench/generate_charts.py) 从 `bench_logs/` 原始 CSV 确定性生成（`python3 bench/generate_charts.py`）。
 
-### 3.1 无锁 SHM 总线 vs `Pipe` / `UDS`（含按位 `ipc_crc32()` 0.065 GB/s 天花板）
+### 3.1 无锁 SHM 总线 vs `Pipe` / `UDS` & v1.0.1 查表 `ipc_crc32()` A72 提速对比
 ![Stage 5 SHM Bus Latency and Throughput](docs/assets/stage5_shm_latency_throughput.svg)
+
+![v1.0.1 CRC32 A72 Comparison](docs/assets/v101_crc32_a72_comparison.svg)
 
 ### 3.2 真机故障注入时间线：`SIGSTOP` 假死自愈 & 缺陷 `v2.0.0` 自动回滚
 ![Stage 3 WDT and OTA Timelines](docs/assets/stage3_wdt_and_ota_timelines.svg)
@@ -69,8 +72,8 @@
 | **看门狗守护** (`edge_daemon`) | 单线程 `epoll + signalfd` + `/dev/watchdog`（`O_CLOEXEC`）+ 按 `type` 读温 + 限额轻量黑匣子（5 份 / 8 MB） | 避免异步信号竞态，防止大体积 Core Dump 撑爆 TF 卡；守护本身交由 `systemd` 保活 |
 | **OTA 引擎** (`ota_cli` / `ota_manager`) | `libcurl`（HTTPS Range）+ `bsdiff/bspatch`（`fork+execvp`）+ `OpenSSL 3.0`（`SHA-256` / `Ed25519`）+ 双份 CRC32 状态与软链接原子切换 | 增量更新降低带宽；未启用 `ENABLE_CURL` / `ENABLE_OPENSSL` 时明确返回 `-ENOTSUP` |
 
-- **双轨分工实测依据**：板端实测基线阶段逐位 `ipc_crc32()` 吞吐上限约 `0.061~0.065 GB/s`（`296 B` 控制帧仅增加 `4–6 µs`，但 `1 MB` 达 `18.83 ms`），因此控制面走 `SHM + CRC32`，视频大帧全程保留在 `DMA-BUF fd` 零拷贝通道。现已将 `ipc_crc32()` 升级为 256 项静态查表实现（同多项式 `0xEDB88320`，宿主机 x86_64 `-O2` 实测 `0.146 → 0.586 GB/s`，提速 `4.0×`；板端待复测）。
-- **已知限制与待办**：当前使用自研 C 单测套件 `src/test_ipc_ota.c`（已接入 `ctest` 且保留 `-UNDEBUG`），后续可迁至 `GoogleTest`；黑匣子内核日志已改为直读 `/dev/kmsg`（无 `popen` 依赖）。
+- **双轨分工实测依据**：基线阶段逐位 `ipc_crc32()` 在 Cortex-A72 上吞吐上限为 `0.061–0.065 GB/s`；升级为 256 项静态查表（同多项式 `0xEDB88320`）后，RK3576 A72 真机实测提速 **3.66×–3.77×** 至 **`0.223–0.245 GB/s`**（`296 B` 直调总线单向 P99 `10.59 → 3.82 µs`，`0.032 → 0.120 GB/s`），但仍显著低于无校验 SHM（`4.26–5.04 GB/s`），充分验证“控制面走 `SHM + CRC32`、3.11 MB 视频大帧全程走 `DMA-BUF fd` 零拷贝”的边界划分。
+- **已知限制与待办**：当前使用自研 C 单测套件 `src/test_ipc_ota.c`（已接入 `ctest` 且保留 `-UNDEBUG`），后续可迁至 `GoogleTest`；黑匣子内核日志已改为直读 `/dev/kmsg`（80 条环形缓冲，已在 RK3576 真机触发崩溃包核验通过）。
 
 ---
 

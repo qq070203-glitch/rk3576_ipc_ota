@@ -573,6 +573,87 @@ def chart_stage5_joint_12h_daemon() -> Path | None:
     return save_svg("stage5_joint_12h_daemon.svg", out)
 
 
+def chart_v101_crc32_a72() -> Path | None:
+    base_csv = LOGS / "stage5_shm_bench" / "02_ipc_bus_summary_a72.csv"
+    v101_csv = LOGS / "v101_shm_bench" / "v101_ipc_bus_summary_a72.csv"
+    if not (base_csv.is_file() and v101_csv.is_file()):
+        return None
+    base_rows = {(r["transport"], int(r["msg_bytes"])): r for r in read_csv(base_csv)}
+    v101_rows = {(r["transport"], int(r["msg_bytes"])): r for r in read_csv(v101_csv)}
+
+    items = [
+        ("296B poll", "libipc_bus_poll", 296),
+        ("296B efd", "libipc_bus_efd", 296),
+        ("1KB crc+efd", "shm_seqlock_crc32_efd", 1024),
+        ("64KB crc+efd", "shm_seqlock_crc32_efd", 65536),
+        ("1MB crc+efd", "shm_seqlock_crc32_efd", 1048576),
+    ]
+
+    w, h = 1120, 420
+    out = svg_header(
+        w, h,
+        "v1.0.1 · Cortex-A72 (CPU 4,5): Bitwise vs 256-Entry Table ipc_crc32()",
+        "Same ABI v2.0 (0xEDB88320) · RK3576 A72 real-board A/B · 3.66x–3.77x CRC32 throughput gain & 2.8x lower 296B P99",
+        "A72 3.7x Speedup",
+    )
+
+    pw, ph = (w - 64 - 16) / 2, 260
+    # Left panel: Throughput (GB/s)
+    mx_l, my_l = draw_panel_frame(
+        out, 32, 92, pw, ph, "Throughput Comparison (GB/s, Higher is Better)", "GB/s",
+        [], 0.0, 0.30, [0.0, 0.06, 0.12, 0.18, 0.24, 0.30], lambda v: f"{v:.2f}",
+        x_label="CRC32-Protected Channels (RK3576 Cortex-A72)",
+        legend=[("Bitwise baseline", C_SLATE, "box"), ("v1.0.1 256-entry table", C_TEAL, "box")]
+    )
+    pl, pr = 32 + 56, 32 + pw - 16
+    gw = (pr - pl) / len(items)
+    bw = gw * 0.32
+    for i, (lbl, ch, sz) in enumerate(items):
+        b_tp = float(base_rows[(ch, sz)]["tput_gbps"])
+        v_tp = float(v101_rows[(ch, sz)]["tput_gbps"])
+        cx = pl + (i + 0.5) * gw
+        y0 = my_l(0.0)
+        yb = my_l(b_tp)
+        yv = my_l(v_tp)
+        out.append(f'<rect x="{cx-bw-2:.1f}" y="{yb:.1f}" width="{bw:.1f}" height="{max(1.0, y0-yb):.1f}" rx="3" fill="{C_SLATE}" fill-opacity="0.72"/>')
+        out.append(f'<rect x="{cx+2:.1f}" y="{yv:.1f}" width="{bw:.1f}" height="{max(1.0, y0-yv):.1f}" rx="3" fill="{C_TEAL}"/>')
+        out.append(f'<text x="{cx-bw/2-2:.1f}" y="{yb-4:.1f}" text-anchor="middle" font-family="{MONO}" font-size="8.6" fill="{C_SUB}">{b_tp:.3f}</text>')
+        out.append(f'<text x="{cx+bw/2+2:.1f}" y="{yv-4:.1f}" text-anchor="middle" font-family="{MONO}" font-size="8.8" font-weight="700" fill="{C_TEAL}">{v_tp:.3f}</text>')
+        out.append(f'<text x="{cx:.1f}" y="{y0+16:.1f}" text-anchor="middle" font-family="{MONO}" font-size="8.8" fill="{C_INK}">{esc(lbl)}</text>')
+
+    # Right panel: 1-Way P99 Latency (log10 us)
+    rx = 32 + pw + 16
+    mx_r, my_r = draw_panel_frame(
+        out, rx, 92, pw, ph, "1-Way P99 Latency (log10 µs, Lower is Better)", "µs",
+        [], 0.0, 4.6, [0.0, 1.0, 2.0, 3.0, 4.0],
+        lambda v: f"{10**v:.0f}" if v < 3 else f"{int(10**v):,}",
+        x_label="296B poll P99: 10.59 → 3.82 µs · 64KB: 1,608 → 414 µs · 1MB: 20,203 → 6,428 µs",
+        legend=[("Bitwise baseline", C_SLATE, "box"), ("v1.0.1 256-entry table", C_BLUE, "box")]
+    )
+    rl, rr = rx + 56, rx + pw - 16
+    gw2 = (rr - rl) / len(items)
+    for i, (lbl, ch, sz) in enumerate(items):
+        b_p99 = float(base_rows[(ch, sz)]["one_way_p99_us"])
+        v_p99 = float(v101_rows[(ch, sz)]["one_way_p99_us"])
+        cx = rl + (i + 0.5) * gw2
+        y0 = my_r(0.0)
+        yb = my_r(math.log10(max(1.0, b_p99)))
+        yv = my_r(math.log10(max(1.0, v_p99)))
+        out.append(f'<rect x="{cx-bw-2:.1f}" y="{yb:.1f}" width="{bw:.1f}" height="{max(1.0, y0-yb):.1f}" rx="3" fill="{C_SLATE}" fill-opacity="0.72"/>')
+        out.append(f'<rect x="{cx+2:.1f}" y="{yv:.1f}" width="{bw:.1f}" height="{max(1.0, y0-yv):.1f}" rx="3" fill="{C_BLUE}"/>')
+        bfmt = f"{b_p99:.1f}" if b_p99 < 100 else f"{b_p99:.0f}"
+        vfmt = f"{v_p99:.1f}" if v_p99 < 100 else f"{v_p99:.0f}"
+        out.append(f'<text x="{cx-bw/2-2:.1f}" y="{yb-4:.1f}" text-anchor="middle" font-family="{MONO}" font-size="8.4" fill="{C_SUB}">{bfmt}</text>')
+        out.append(f'<text x="{cx+bw/2+2:.1f}" y="{yv-4:.1f}" text-anchor="middle" font-family="{MONO}" font-size="8.6" font-weight="700" fill="{C_BLUE}">{vfmt}</text>')
+        out.append(f'<text x="{cx:.1f}" y="{y0+16:.1f}" text-anchor="middle" font-family="{MONO}" font-size="8.8" fill="{C_INK}">{esc(lbl)}</text>')
+
+    out.extend(svg_footer(
+        w, h,
+        "Sources: stage5_shm_bench/02_ipc_bus_summary_a72.csv vs v101_shm_bench/v101_ipc_bus_summary_a72.csv · drop=0 · crc=0"
+    ))
+    return save_svg("v101_crc32_a72_comparison.svg", out)
+
+
 def main() -> int:
     if not LOGS.is_dir():
         print(f"ERROR: bench_logs directory not found: {LOGS}", file=sys.stderr)
@@ -585,6 +666,9 @@ def main() -> int:
     p4 = chart_stage5_joint_12h_daemon()
     if p4 is not None:
         generated.append(p4)
+    p5 = chart_v101_crc32_a72()
+    if p5 is not None:
+        generated.append(p5)
     for p in generated:
         print(f"[OK] {p.relative_to(ROOT)} ({p.stat().st_size:,} bytes)")
     return 0
