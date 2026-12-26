@@ -4,22 +4,22 @@
 
 **嵌入式 Linux 无锁共享内存通信总线（`libipc_bus.so`）· 业务级假死自愈看门狗 · 应用层 A/B 增量 OTA**
 
+[![CI](https://github.com/qq070203-glitch/rk3576_ipc_ota/actions/workflows/ci.yml/badge.svg?style=flat-square)](https://github.com/qq070203-glitch/rk3576_ipc_ota/actions/workflows/ci.yml)
 ![Platform](https://img.shields.io/badge/Platform-RK3576%20%28Cortex--A72%29-0f172a?style=flat-square)
 ![C11](https://img.shields.io/badge/C-11-0d9488?style=flat-square)
 ![SHM P99](https://img.shields.io/badge/1KB%20SHM%20P99-0.65%20%C2%B5s-2563eb?style=flat-square)
 ![Throughput](https://img.shields.io/badge/Peak%20Tput-5.03%20GB%2Fs-7c3aed?style=flat-square)
-![Watchdog](https://img.shields.io/badge/12h%20Daemon-832%20KB%20%2F%209%20FDs-16a34a?style=flat-square)
-![OTA](https://img.shields.io/badge/OTA-HTTPS%20Range%20%2B%20bsdiff%20%2B%20Ed25519-ea580c?style=flat-square)
+![License](https://img.shields.io/badge/License-MIT-16a34a?style=flat-square)
 
-[架构与状态机](#一控制面架构与-ab-ota-状态机一眼看懂) · [核心指标](#二核心量化结果rk3576-a72-真机实测) · [可视化看板](#三核心可视化看板) · [工程边界](#四核心取舍与诚实边界) · [构建与复现](#五构建测试与图表复现) · [数据面联动仓库 →](https://github.com/qq070203-glitch/rk3576_edge_vision)
+[架构与状态机](#一控制面架构与-ab-ota-状态机) · [核心指标](#二核心量化结果rk3576-a72-真机实测) · [实验图表](#三实验图表) · [模块与取舍](#四核心模块与设计取舍) · [构建与测试](#五构建测试与复现) · [数据面仓库 →](https://github.com/qq070203-glitch/rk3576_edge_vision)
 
 </div>
 
-> **30 秒速览（给面试官）**：这是一个与 [rk3576_edge_vision](https://github.com/qq070203-glitch/rk3576_edge_vision) 强联动的嵌入式 Linux C11 控制面框架，聚焦 3 件最难的事：**① 零死锁 `Seqlock + C11 Acquire/Release + CRC32` 共享内存总线（`libipc_bus.so`）**、**② `epoll + signalfd` + 硬件 `/dev/watchdog` + 限额轻量黑匣子业务假死自愈**、**③ 基于 `libcurl` Range + `bsdiff` + `OpenSSL Ed25519` 的应用层 A/B 原子切换与 30 s 试用期自动回滚**（不碰 U-Boot / Kernel / Rootfs）。
+> 与 [rk3576_edge_vision](https://github.com/qq070203-glitch/rk3576_edge_vision) 联动的嵌入式 Linux C11 控制面框架，包含三个核心组件：**① 基于 `Seqlock + C11 Acquire/Release + CRC32` 的无锁共享内存总线（`libipc_bus.so`）**、**② `epoll + signalfd` + 硬件 `/dev/watchdog` + 配额受控轻量黑匣子的业务假死自愈守护进程**、**③ 基于 `libcurl` Range + `bsdiff` + `OpenSSL Ed25519` 的应用层 A/B 原子切换与 30 s 试用期自动回滚引擎**（作用范围限定于应用层槽位，不涉及 U-Boot / Kernel / Rootfs）。
 
 ---
 
-## 一、控制面架构与 A/B OTA 状态机（一眼看懂）
+## 一、控制面架构与 A/B OTA 状态机
 
 ![rk3576_ipc_ota Architecture and A/B OTA State Machine](docs/assets/architecture_and_ota.svg)
 
@@ -27,7 +27,7 @@
 
 ## 二、核心量化结果（RK3576 A72 真机实测）
 
-| 指标维度 | 实测结果 | 对比 / 关键结论 | 原始报告 |
+| 指标维度 | 实测结果 | 对比 / 关键结论 | 报告 |
 | :--- | :--- | :--- | :--- |
 | **`1 KB` 无锁 SHM 延迟与吞吐** | 单向 P99 **`0.65 µs`** · **`4.076 GB/s`** | 延迟较 `pipe` 低 **18.3×**、较 `uds` 低 **23.1×** | [stage5_shm](docs/stage5_shm_bus_report.md) |
 | **`64 KB / 1 MB` 吞吐与尾延迟** | **`5.030 GB/s`**（64 KB）/ **`4.320 GB/s`**（1 MB） | `1 MB` P99 `142.76 µs` vs `pipe 839.30 µs`（**5.9×**） | [stage5_shm](docs/stage5_shm_bus_report.md) |
@@ -38,9 +38,9 @@
 
 ---
 
-## 三、核心可视化看板
+## 三、实验图表
 
-> 所有图表均由零依赖脚本 [`bench/generate_charts.py`](bench/generate_charts.py) 从 `bench_logs/` 原始 CSV 确定性生成（`python3 bench/generate_charts.py`）。
+> 所有图表由零依赖脚本 [`bench/generate_charts.py`](bench/generate_charts.py) 从 `bench_logs/` 原始 CSV 确定性生成（`python3 bench/generate_charts.py`）。
 
 ### 3.1 无锁 SHM 总线 vs `Pipe` / `UDS`（含按位 `ipc_crc32()` 0.065 GB/s 天花板）
 ![Stage 5 SHM Bus Latency and Throughput](docs/assets/stage5_shm_latency_throughput.svg)
@@ -61,28 +61,32 @@
 
 ---
 
-## 四、核心取舍与诚实边界
+## 四、核心模块与设计取舍
 
-- **为什么丢弃 `Robust Mutex`**：统一为 `64 B` 对齐 **Seqlock + `C11 Acquire/Release` + `CRC32`**，从根本消除写端 `SIGKILL` 持锁死锁风险；`eventfd` 仅在建连时借 `UDS SCM_RIGHTS` 传递一次，热路径零 `UDS`。
-- **实测双轨分工依据**：现有逐位 `ipc_crc32()` 吞吐上限为 `~0.061~0.065 GB/s`（`296 B` 心跳仅增 `4–6 µs` 可忽略，但 `1 MB` 暴增至 `18.83 ms`），因此控制面走 `SHM + CRC32`，视频大帧全程走 `DMA-BUF fd` 零拷贝。
-- **拒绝裸存 Core Dump**：改用限额轻量黑匣子（最多 `5` 份 / `8 MB`），防止 TF 卡被撑爆。
-- **复用行业标准库**：`libcurl`（HTTPS Range）、`bsdiff/bspatch`（`fork+execvp` 防注入）、`OpenSSL 3.0`（`SHA-256` + `Ed25519`）、`systemd`；未编译 `ENABLE_CURL` / `ENABLE_OPENSSL` 时明确返回 `-ENOTSUP`，拒绝静默降级。
-- **诚实保留项**：当前单测使用自研 C 套件 `src/test_ipc_ota.c`（`CMakeLists.txt` 已加 `-UNDEBUG`），尚未迁至 `GoogleTest`。
+| 组件 | 选型与实现要点 | 设计依据 |
+| :--- | :--- | :--- |
+| **共享内存总线** (`libipc_bus.so`) | `64 B` 对齐 `Seqlock` + `C11 Acquire/Release` + IEEE `CRC32`；`eventfd` 仅建连时经 `UDS SCM_RIGHTS` 传递 | 消除写端 `SIGKILL` 持锁死锁风险，热路径零 `UDS` |
+| **看门狗守护** (`edge_daemon`) | 单线程 `epoll + signalfd` + `/dev/watchdog`（`O_CLOEXEC`）+ 按 `type` 读温 + 限额轻量黑匣子（5 份 / 8 MB） | 避免异步信号竞态，防止大体积 Core Dump 撑爆 TF 卡；守护本身交由 `systemd` 保活 |
+| **OTA 引擎** (`ota_cli` / `ota_manager`) | `libcurl`（HTTPS Range）+ `bsdiff/bspatch`（`fork+execvp`）+ `OpenSSL 3.0`（`SHA-256` / `Ed25519`）+ 双份 CRC32 状态与软链接原子切换 | 增量更新降低带宽；未启用 `ENABLE_CURL` / `ENABLE_OPENSSL` 时明确返回 `-ENOTSUP` |
+
+- **双轨分工实测依据**：现有逐位 `ipc_crc32()` 吞吐上限约 `0.061~0.065 GB/s`（`296 B` 控制帧仅增加 `4–6 µs`，但 `1 MB` 达 `18.83 ms`），因此控制面走 `SHM + CRC32`，视频大帧全程保留在 `DMA-BUF fd` 零拷贝通道。
+- **已知限制与待办**：当前使用自研 C 单测套件 `src/test_ipc_ota.c`（`CMakeLists.txt` 已加 `-UNDEBUG`），后续可迁至 `GoogleTest`。
 
 ---
 
-## 五、构建、测试与图表复现
+## 五、构建、测试与复现
 
 ```bash
-# 宿主机（基础无锁总线与单测）
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+# 宿主机全功能构建与单测（需 libcurl4-openssl-dev libssl-dev bsdiff openssl）
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_CURL=ON -DENABLE_OPENSSL=ON
 cmake --build build -j$(nproc)
 ./build/test_ipc_ota && ./build/bench_ipc_bus
-make test-asan && make test-tsan
 
-# RK3576 板端全功能构建（含 libcurl + OpenSSL Ed25519）
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_CURL=ON -DENABLE_OPENSSL=ON
-cmake --build build -j$(nproc) && ./build/test_ipc_ota
+# ASan/UBSan（via CMake，与 CI 一致）
+cmake -S . -B build_asan -DCMAKE_BUILD_TYPE=Debug -DENABLE_CURL=ON -DENABLE_OPENSSL=ON \
+  -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+  -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+cmake --build build_asan -j$(nproc) && ASAN_OPTIONS=detect_leaks=1 ./build_asan/test_ipc_ota
 
 # 一键复现全部 CSV 矢量 SVG 图表（零第三方依赖）
 python3 bench/generate_charts.py
@@ -94,3 +98,7 @@ python3 bench/generate_charts.py
 | 阶段三 Step 3.1 | 按 `type` 读温、硬件 `/dev/watchdog` 与轻量黑匣子 | [stage3_step1_acceptance_report.md](docs/stage3_step1_acceptance_report.md) |
 | 阶段三 Step 3.2 | HTTPS Range + `bsdiff` + `Ed25519` A/B OTA 与 30 s 回滚 | [stage3_step2_acceptance_report.md](docs/stage3_step2_acceptance_report.md) |
 | 阶段五 第 3 组 | SHM 无锁总线 vs `Pipe`/`UDS` 基准与 `SIGKILL` 零死锁 | [stage5_shm_bus_report.md](docs/stage5_shm_bus_report.md) |
+
+---
+
+Released under the [MIT License](LICENSE).
