@@ -1,5 +1,6 @@
 build/
 build-arm64/
+build_*/
 bench_logs/
 *.o
 *.so
