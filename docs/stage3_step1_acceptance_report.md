@@ -22,6 +22,8 @@
 
 ## 二、 目标指标对照表（事前申报 vs 实测）
 
+![Stage 3 Live Fault-Injection Timelines](assets/stage3_wdt_and_ota_timelines.svg)
+
 | 指标项 | 事前申报目标值 | 实测结果 | 判定 | 证据位置 |
 | :--- | :--- | :--- | :--- | :--- |
 | 温区按 `type` 匹配成功率 | 100%（2/2 精确匹配；缺失 `valid=0`，0 静默冒充） | 板端扫描 6 个 zone，精确匹配 `soc-thermal=thermal_zone0`、`npu-thermal=thermal_zone4`（2/2，100%）；29/29 采样 `valid=1`（`41.6~47.2 °C` / `41.6~46.2 °C`）；单测验证缺失与越界均置 `valid=0` | PASS | `bench_logs/stage3_step1_acceptance/02_daemon_and_vision.log`、`03_daemon_metrics.csv`、`test_ipc_ota` #11 |

@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="420" viewBox="0 0 1120 420" role="img" aria-label="Stage 5 · 12h Joint Soak: edge_daemon &amp; Hardware WDT Health">
+<rect x="0.5" y="0.5" width="1119" height="419" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="0" y="0" width="1120" height="6" rx="12" fill="#0d9488"/>
+<rect x="0" y="3" width="1120" height="3" fill="#0d9488"/>
+<text x="32" y="38" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="18.2" font-weight="700" fill="#0f172a">Stage 5 · 12h Joint Soak: edge_daemon &amp; Hardware WDT Health</text>
+<text x="32" y="59" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="12.5" fill="#475569">42,891 samples · epoll + signalfd + DesignWare /dev/watchdog (22 s timeout / 1 s keepalive) · dual thermal zones matched by type</text>
+<rect x="884.0" y="20" width="204.0" height="28" rx="14" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1"/>
+<text x="986.0" y="38.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0d9488">832 KB · 9 FDs · 0 errors</text>
+<line x1="32" y1="72" x2="1088" y2="72" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="32.0" y="92.0" width="520.0" height="260.0" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="90.0" y="140.0" width="446.0" height="178.0" fill="#ffffff" stroke="#e2e8f0" stroke-width="0.8"/>
+<text x="46.0" y="112.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="12.2" font-weight="700" fill="#0f172a">Daemon VmRSS (KB) &amp; OpenFDs (Zero Growth)</text>
+<text x="538.0" y="112.0" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10" fill="#64748b">KB</text>
+<line x1="46.0" y1="123.5" x2="58.0" y2="123.5" stroke="#0d9488" stroke-width="2.2"/>
+<text x="61.0" y="127.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">VmRSS (832 KB)</text>
+<line x1="158.0" y1="123.5" x2="170.0" y2="123.5" stroke="#2563eb" stroke-width="1.8" stroke-dasharray="4,2.5"/>
+<text x="173.0" y="127.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">OpenFDs (9 × 50)</text>
+<line x1="90.0" y1="318.0" x2="536.0" y2="318.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="83.0" y="321.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">0</text>
+<line x1="90.0" y1="273.5" x2="536.0" y2="273.5" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="83.0" y="277.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">300</text>
+<line x1="90.0" y1="229.0" x2="536.0" y2="229.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="83.0" y="232.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">600</text>
+<line x1="90.0" y1="184.5" x2="536.0" y2="184.5" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="83.0" y="188.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">900</text>
+<line x1="90.0" y1="140.0" x2="536.0" y2="140.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="83.0" y="143.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">1200</text>
+<line x1="90.0" y1="318.0" x2="536.0" y2="318.0" stroke="#94a3b8" stroke-width="1.1"/>
+<line x1="90.0" y1="140.0" x2="90.0" y2="318.0" stroke="#94a3b8" stroke-width="1.1"/>
+<line x1="90.0" y1="318.0" x2="90.0" y2="322.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="90.0" y="333.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.6" fill="#64748b">H00</text>
+<line x1="164.3" y1="318.0" x2="164.3" y2="322.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="164.3" y="333.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.6" fill="#64748b">H02</text>
+<line x1="238.7" y1="318.0" x2="238.7" y2="322.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="238.7" y="333.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.6" fill="#64748b">H04</text>
+<line x1="313.0" y1="318.0" x2="313.0" y2="322.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="313.0" y="333.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.6" fill="#64748b">H06</text>
+<line x1="387.3" y1="318.0" x2="387.3" y2="322.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="387.3" y="333.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.6" fill="#64748b">H08</text>
+<line x1="461.7" y1="318.0" x2="461.7" y2="322.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="461.7" y="333.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.6" fill="#64748b">H10</text>
+<line x1="536.0" y1="318.0" x2="536.0" y2="322.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="536.0" y="333.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.6" fill="#64748b">H12</text>
+<text x="313.0" y="347.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.4" fill="#475569">Elapsed Time (hours)</text>
+<polyline fill="none" stroke="#0d9488" stroke-width="2.6" points="93.1,194.6 99.3,194.6 105.5,194.6 111.7,194.6 117.9,194.6 124.1,194.6 130.3,194.6 136.5,194.6 142.7,194.6 148.8,194.6 155.0,194.6 161.2,194.6 167.4,194.6 173.6,194.6 179.8,194.6 186.0,194.6 192.2,194.6 198.4,194.6 204.6,194.6 210.8,194.6 217.0,194.6 223.2,194.6 229.4,194.6 235.6,194.6 241.8,194.6 248.0,194.6 254.2,194.6 260.3,194.6 266.5,194.6 272.7,194.6 278.9,194.6 285.1,194.6 291.3,194.6 297.5,194.6 303.7,194.6 309.9,194.6 316.1,194.6 322.3,194.6 328.5,194.6 334.7,194.6 340.9,194.6 347.1,194.6 353.3,194.6 359.5,194.6 365.7,194.6 371.8,194.6 378.0,194.6 384.2,194.6 390.4,194.6 396.6,194.6 402.8,194.6 409.0,194.6 415.2,194.6 421.4,194.6 427.6,194.6 433.8,194.6 440.0,194.6 446.2,194.6 452.4,194.6 458.6,194.6 464.8,194.6 471.0,194.6 477.2,194.6 483.3,194.6 489.5,194.6 495.7,194.6 501.9,194.6 508.1,194.6 514.3,194.6 520.5,194.6 526.7,194.6 532.9,194.6"/>
+<polyline fill="none" stroke="#2563eb" stroke-width="2.0" stroke-dasharray="5,3" points="93.1,251.2 99.3,251.2 105.5,251.2 111.7,251.2 117.9,251.2 124.1,251.2 130.3,251.2 136.5,251.2 142.7,251.2 148.8,251.2 155.0,251.2 161.2,251.2 167.4,251.2 173.6,251.2 179.8,251.2 186.0,251.2 192.2,251.2 198.4,251.2 204.6,251.2 210.8,251.2 217.0,251.2 223.2,251.2 229.4,251.2 235.6,251.2 241.8,251.2 248.0,251.2 254.2,251.2 260.3,251.2 266.5,251.2 272.7,251.2 278.9,251.2 285.1,251.2 291.3,251.2 297.5,251.2 303.7,251.2 309.9,251.2 316.1,251.2 322.3,251.2 328.5,251.2 334.7,251.2 340.9,251.2 347.1,251.2 353.3,251.2 359.5,251.2 365.7,251.2 371.8,251.2 378.0,251.2 384.2,251.2 390.4,251.2 396.6,251.2 402.8,251.2 409.0,251.2 415.2,251.2 421.4,251.2 427.6,251.2 433.8,251.2 440.0,251.2 446.2,251.2 452.4,251.2 458.6,251.2 464.8,251.2 471.0,251.2 477.2,251.2 483.3,251.2 489.5,251.2 495.7,251.2 501.9,251.2 508.1,251.2 514.3,251.2 520.5,251.2 526.7,251.2 532.9,251.2"/>
+<text x="313.0" y="184.6" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#0d9488">VmRSS constant 832 KB (0.00 KB/h)</text>
+<text x="313.0" y="241.2" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="10" font-weight="700" fill="#2563eb">OpenFDs constant 9</text>
+<rect x="568.0" y="92.0" width="520.0" height="260.0" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="626.0" y="140.0" width="446.0" height="178.0" fill="#ffffff" stroke="#e2e8f0" stroke-width="0.8"/>
+<text x="582.0" y="112.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="12.2" font-weight="700" fill="#0f172a">WDT Keepalive Count (k) &amp; Thermal Zones (°C)</text>
+<text x="1074.0" y="112.0" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10" fill="#64748b">k / °C</text>
+<line x1="582.0" y1="123.5" x2="594.0" y2="123.5" stroke="#16a34a" stroke-width="2.2"/>
+<text x="597.0" y="127.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">WDT feeds (k)</text>
+<line x1="688.0" y1="123.5" x2="700.0" y2="123.5" stroke="#dc2626" stroke-width="2.2"/>
+<text x="703.0" y="127.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">soc °C</text>
+<line x1="752.0" y1="123.5" x2="764.0" y2="123.5" stroke="#ea580c" stroke-width="1.8" stroke-dasharray="4,2.5"/>
+<text x="767.0" y="127.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">npu °C</text>
+<line x1="626.0" y1="318.0" x2="1072.0" y2="318.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="619.0" y="321.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">0</text>
+<line x1="626.0" y1="273.5" x2="1072.0" y2="273.5" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="619.0" y="277.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">16</text>
+<line x1="626.0" y1="229.0" x2="1072.0" y2="229.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="619.0" y="232.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">32</text>
+<line x1="626.0" y1="184.5" x2="1072.0" y2="184.5" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="619.0" y="188.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">48</text>
+<line x1="626.0" y1="140.0" x2="1072.0" y2="140.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="619.0" y="143.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">64</text>
+<line x1="626.0" y1="318.0" x2="1072.0" y2="318.0" stroke="#94a3b8" stroke-width="1.1"/>
+<line x1="626.0" y1="140.0" x2="626.0" y2="318.0" stroke="#94a3b8" stroke-width="1.1"/>
+<line x1="626.0" y1="318.0" x2="626.0" y2="322.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="626.0" y="333.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.6" fill="#64748b">H00</text>
+<line x1="700.3" y1="318.0" x2="700.3" y2="322.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="700.3" y="333.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.6" fill="#64748b">H02</text>
+<line x1="774.7" y1="318.0" x2="774.7" y2="322.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="774.7" y="333.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.6" fill="#64748b">H04</text>
+<line x1="849.0" y1="318.0" x2="849.0" y2="322.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="849.0" y="333.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.6" fill="#64748b">H06</text>
+<line x1="923.3" y1="318.0" x2="923.3" y2="322.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="923.3" y="333.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.6" fill="#64748b">H08</text>
+<line x1="997.7" y1="318.0" x2="997.7" y2="322.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="997.7" y="333.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.6" fill="#64748b">H10</text>
+<line x1="1072.0" y1="318.0" x2="1072.0" y2="322.0" stroke="#94a3b8" stroke-width="1"/>
+<text x="1072.0" y="333.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.6" fill="#64748b">H12</text>
+<text x="849.0" y="347.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.4" fill="#475569">Elapsed Time (hours) · wdt_feeds=42,892 · max_gap=1,026 ms · errs=0</text>
+<polyline fill="none" stroke="#16a34a" stroke-width="2.2" points="93.1,316.3 99.3,314.7 105.5,313.0 111.7,311.4 117.9,309.7 124.1,308.1 130.3,306.4 136.5,304.7 142.7,303.1 148.8,301.4 155.0,299.8 161.2,298.1 167.4,296.5 173.6,294.8 179.8,293.1 186.0,291.5 192.2,289.8 198.4,288.2 204.6,286.5 210.8,284.9 217.0,283.2 223.2,281.6 229.4,279.9 235.6,278.2 241.8,276.6 248.0,274.9 254.2,273.3 260.3,271.6 266.5,270.0 272.7,268.3 278.9,266.6 285.1,265.0 291.3,263.3 297.5,261.7 303.7,260.0 309.9,258.4 316.1,256.7 322.3,255.0 328.5,253.4 334.7,251.7 340.9,250.1 347.1,248.4 353.3,246.8 359.5,245.1 365.7,243.4 371.8,241.8 378.0,240.1 384.2,238.5 390.4,236.8 396.6,235.2 402.8,233.5 409.0,231.8 415.2,230.2 421.4,228.5 427.6,226.9 433.8,225.2 440.0,223.6 446.2,221.9 452.4,220.2 458.6,218.6 464.8,216.9 471.0,215.3 477.2,213.6 483.3,212.0 489.5,210.3 495.7,208.6 501.9,207.0 508.1,205.3 514.3,203.7 520.5,202.0 526.7,200.4 532.9,198.7"/>
+<polyline fill="none" stroke="#dc2626" stroke-width="1.8" points="93.1,206.5 99.3,201.8 105.5,195.8 111.7,191.4 117.9,169.0 124.1,163.7 130.3,163.5 136.5,162.7 142.7,163.2 148.8,163.6 155.0,163.6 161.2,163.6 167.4,163.6 173.6,163.6 179.8,163.6 186.0,163.6 192.2,162.2 198.4,161.1 204.6,160.6 210.8,160.7 217.0,161.1 223.2,161.1 229.4,160.9 235.6,159.6 241.8,174.0 248.0,206.7 254.2,206.9 260.3,207.0 266.5,207.2 272.7,207.3 278.9,207.3 285.1,207.3 291.3,207.6 297.5,211.5 303.7,212.6 309.9,212.6 316.1,213.0 322.3,213.7 328.5,214.8 334.7,215.0 340.9,215.1 347.1,215.1 353.3,215.5 359.5,215.6 365.7,216.1 371.8,216.7 378.0,217.1 384.2,217.3 390.4,217.4 396.6,217.5 402.8,217.6 409.0,217.6 415.2,217.6 421.4,217.6 427.6,217.6 433.8,217.6 440.0,217.8 446.2,217.9 452.4,217.9 458.6,218.2 464.8,218.5 471.0,218.9 477.2,219.0 483.3,219.4 489.5,219.6 495.7,219.7 501.9,220.0 508.1,220.0 514.3,220.0 520.5,220.1 526.7,220.1 532.9,220.1"/>
+<polyline fill="none" stroke="#ea580c" stroke-width="1.5" stroke-dasharray="4,2.5" points="93.1,207.0 99.3,202.5 105.5,196.6 111.7,192.1 117.9,169.9 124.1,164.5 130.3,163.7 136.5,163.5 142.7,163.9 148.8,164.2 155.0,164.1 161.2,164.0 167.4,163.9 173.6,164.3 179.8,163.9 186.0,163.8 192.2,163.3 198.4,161.5 204.6,161.0 210.8,161.1 217.0,161.8 223.2,161.4 229.4,161.1 235.6,160.7 241.8,174.7 248.0,207.1 254.2,207.2 260.3,207.3 266.5,207.6 272.7,207.5 278.9,207.4 285.1,207.6 291.3,208.5 297.5,211.9 303.7,212.6 309.9,213.3 316.1,214.2 322.3,214.8 328.5,215.0 334.7,215.1 340.9,215.4 347.1,216.0 353.3,216.5 359.5,216.9 365.7,217.2 371.8,217.3 378.0,217.5 384.2,217.5 390.4,217.6 396.6,217.6 402.8,217.7 409.0,217.8 415.2,218.0 421.4,218.1 427.6,218.4 433.8,218.4 440.0,219.1 446.2,219.2 452.4,219.3 458.6,219.5 464.8,219.7 471.0,219.8 477.2,219.8 483.3,219.9 489.5,220.0 495.7,220.0 501.9,220.2 508.1,220.2 514.3,220.2 520.5,220.3 526.7,220.5 532.9,220.8"/>
+<line x1="32" y1="386" x2="1088" y2="386" stroke="#e2e8f0" stroke-width="1"/>
+<text x="32" y="405" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="9.8" fill="#64748b">Source: sibling rk3576_edge_vision/bench_logs/stage5_soak12h/soak_daemon_metrics.csv (42,891 samples)</text>
+<text x="1088" y="405" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">bench/generate_charts.py</text>
+</svg>

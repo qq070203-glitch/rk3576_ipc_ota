@@ -25,6 +25,12 @@
 
 ## 二、 RK3576 A72（CPU 4,5）实测结果总表
 
+![Stage 5 SHM Bus Latency and Throughput](assets/stage5_shm_latency_throughput.svg)
+
+![Stage 5 SHM Empirical Latency CDF](assets/stage5_shm_latency_cdf.svg)
+
+![Stage 5 Joint 12h Daemon Health](assets/stage5_joint_12h_daemon.svg)
+
 | 消息尺寸 | 传输通道 | 环槽 | RTT 样本 | 单向 P50 (us) | 单向 P95 (us) | 单向 P99 (us) | 单向 Max (us) | 吞吐 (GB/s) | 吞吐 (msg/s) | 脏读/CRC 错 |
 | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
 | **296 B** | `libipc_bus_poll`（直调） | 16 | 4,000 | **6.89** | 10.58 | **10.59** | 71.21 | 0.032 | 109,583 | 0 / 0 |

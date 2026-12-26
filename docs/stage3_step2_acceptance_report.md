@@ -22,6 +22,8 @@
 
 ## 二、 目标指标对照表（事前申报 vs 实测）
 
+![Stage 3 Live Fault-Injection Timelines](assets/stage3_wdt_and_ota_timelines.svg)
+
 | 指标项 | 事前申报目标值 | 实测结果 | 判定 | 证据位置 |
 | :--- | :--- | :--- | :--- | :--- |
 | HTTPS Range 断点续传恢复成功率 | 100%（`.part` 断点触发 `HTTP 206` 续传且 `SHA-256` 100% 匹配） | 板端预写 1,079 / 2,158 B（50%）`.part` 后经 TLS HTTPS 续传返回 `HTTP 206`（`resumed=1079B range_used=1`），合成产物 `SHA-256` 100% 一致；单测 256 KB 载荷从 100 KB 续传 100% 一致 | PASS | `bench_logs/stage3_step2_acceptance/01_https_srv.log`、`04_ota_audit_and_ctl.log`、`test_ipc_ota` #17 |
