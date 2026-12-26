@@ -69,8 +69,8 @@
 | **看门狗守护** (`edge_daemon`) | 单线程 `epoll + signalfd` + `/dev/watchdog`（`O_CLOEXEC`）+ 按 `type` 读温 + 限额轻量黑匣子（5 份 / 8 MB） | 避免异步信号竞态，防止大体积 Core Dump 撑爆 TF 卡；守护本身交由 `systemd` 保活 |
 | **OTA 引擎** (`ota_cli` / `ota_manager`) | `libcurl`（HTTPS Range）+ `bsdiff/bspatch`（`fork+execvp`）+ `OpenSSL 3.0`（`SHA-256` / `Ed25519`）+ 双份 CRC32 状态与软链接原子切换 | 增量更新降低带宽；未启用 `ENABLE_CURL` / `ENABLE_OPENSSL` 时明确返回 `-ENOTSUP` |
 
-- **双轨分工实测依据**：现有逐位 `ipc_crc32()` 吞吐上限约 `0.061~0.065 GB/s`（`296 B` 控制帧仅增加 `4–6 µs`，但 `1 MB` 达 `18.83 ms`），因此控制面走 `SHM + CRC32`，视频大帧全程保留在 `DMA-BUF fd` 零拷贝通道。
-- **已知限制与待办**：当前使用自研 C 单测套件 `src/test_ipc_ota.c`（`CMakeLists.txt` 已加 `-UNDEBUG`），后续可迁至 `GoogleTest`。
+- **双轨分工实测依据**：板端实测基线阶段逐位 `ipc_crc32()` 吞吐上限约 `0.061~0.065 GB/s`（`296 B` 控制帧仅增加 `4–6 µs`，但 `1 MB` 达 `18.83 ms`），因此控制面走 `SHM + CRC32`，视频大帧全程保留在 `DMA-BUF fd` 零拷贝通道。现已将 `ipc_crc32()` 升级为 256 项静态查表实现（同多项式 `0xEDB88320`，宿主机 x86_64 `-O2` 实测 `0.146 → 0.586 GB/s`，提速 `4.0×`；板端待复测）。
+- **已知限制与待办**：当前使用自研 C 单测套件 `src/test_ipc_ota.c`（已接入 `ctest` 且保留 `-UNDEBUG`），后续可迁至 `GoogleTest`；黑匣子内核日志已改为直读 `/dev/kmsg`（无 `popen` 依赖）。
 
 ---
 
@@ -80,7 +80,7 @@
 # 宿主机全功能构建与单测（需 libcurl4-openssl-dev libssl-dev bsdiff openssl）
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_CURL=ON -DENABLE_OPENSSL=ON
 cmake --build build -j$(nproc)
-./build/test_ipc_ota && ./build/bench_ipc_bus
+ctest --test-dir build --output-on-failure && ./build/bench_ipc_bus
 
 # ASan/UBSan（via CMake，与 CI 一致）
 cmake -S . -B build_asan -DCMAKE_BUILD_TYPE=Debug -DENABLE_CURL=ON -DENABLE_OPENSSL=ON \

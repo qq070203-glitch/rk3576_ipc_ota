@@ -24,6 +24,7 @@
 #include <openssl/pem.h>
 #endif
 
+#ifdef HAVE_CURL
 static int fsync_parent_dir_of(const char* file_path) {
     char copy[512];
     snprintf(copy, sizeof(copy), "%s", file_path);
@@ -31,7 +32,6 @@ static int fsync_parent_dir_of(const char* file_path) {
     return ota_fsync_dir(dir);
 }
 
-#ifdef HAVE_CURL
 typedef struct CurlWriteCtx {
     FILE*    fp;
     uint64_t written;
@@ -194,6 +194,7 @@ int ota_download_resume(const OtaDownloadOptions* opts, OtaDownloadStats* stats)
 #endif
 }
 
+#ifdef HAVE_OPENSSL
 static int hex_nibble(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -226,6 +227,7 @@ static int load_ed25519_sig(const char* sig_path, uint8_t sig_out[OTA_ED25519_SI
     }
     return -EINVAL;
 }
+#endif
 
 int ota_verify_ed25519_file(const char* file_path, const char* pubkey_pem_path,
                             const char* sig_path) {

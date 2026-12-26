@@ -52,6 +52,8 @@ target_link_libraries(fault_worker PRIVATE ipc_ota_core)
 add_executable(test_ipc_ota src/test_ipc_ota.c)
 target_compile_options(test_ipc_ota PRIVATE -Wall -Wextra -Werror -UNDEBUG)
 target_link_libraries(test_ipc_ota PRIVATE ipc_ota_core)
+enable_testing()
+add_test(NAME ipc_ota_tests COMMAND test_ipc_ota)
 
 add_executable(bench_ipc_bus src/bench_ipc_bus.c)
 target_compile_options(bench_ipc_bus PRIVATE -Wall -Wextra -Werror -O2)

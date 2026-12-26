@@ -96,21 +96,57 @@ static void enforce_retention(const char* blackbox_dir, size_t max_keep, size_t 
 }
 
 static void capture_dmesg_tail(const char* out_path) {
+    enum { KMSG_KEEP_LINES = 80, KMSG_LINE_MAX = 512, KMSG_MAX_RECORDS = 16384 };
     FILE* out = fopen(out_path, "w");
     if (!out) return;
 
-    FILE* p = popen("dmesg 2>/dev/null | tail -n 80", "r");
-    size_t bytes = 0;
-    if (p) {
-        char buf[512];
-        while (fgets(buf, sizeof(buf), p) != NULL) {
-            bytes += fwrite(buf, 1, strlen(buf), out);
+    int kfd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    int open_err = (kfd < 0) ? errno : 0;
+    size_t written = 0;
+
+    if (kfd >= 0) {
+        char (*ring)[KMSG_LINE_MAX] = calloc(KMSG_KEEP_LINES, KMSG_LINE_MAX);
+        if (ring) {
+            size_t head = 0;
+            size_t count = 0;
+            char rec[1024];
+
+            for (int iter = 0; iter < KMSG_MAX_RECORDS; ++iter) {
+                ssize_t n = read(kfd, rec, sizeof(rec) - 1);
+                if (n < 0) {
+                    if (errno == EINTR || errno == EPIPE) continue;
+                    break; /* EAGAIN or permission/read error */
+                }
+                if (n == 0) break;
+                rec[n] = '\0';
+
+                /* Trim trailing newline(s) and keep bounded single line */
+                while (n > 0 && (rec[n - 1] == '\n' || rec[n - 1] == '\r')) {
+                    rec[--n] = '\0';
+                }
+                size_t copy_len = (size_t)n < (KMSG_LINE_MAX - 1) ? (size_t)n : (KMSG_LINE_MAX - 1);
+                memcpy(ring[head], rec, copy_len);
+                ring[head][copy_len] = '\0';
+                head = (head + 1) % KMSG_KEEP_LINES;
+                if (count < KMSG_KEEP_LINES) ++count;
+            }
+
+            size_t start = (count == KMSG_KEEP_LINES) ? head : 0;
+            for (size_t i = 0; i < count; ++i) {
+                size_t idx = (start + i) % KMSG_KEEP_LINES;
+                written += (size_t)fprintf(out, "%s\n", ring[idx]);
+            }
+            free(ring);
         }
-        pclose(p);
+        close(kfd);
     }
 
-    if (bytes == 0) {
-        fprintf(out, "[blackbox] dmesg unavailable (container/permission restricted on host)\n");
+    if (written == 0) {
+        if (open_err != 0) {
+            fprintf(out, "[blackbox] /dev/kmsg unavailable (%s)\n", strerror(open_err));
+        } else {
+            fprintf(out, "[blackbox] /dev/kmsg returned no readable records\n");
+        }
     }
     fflush(out);
     fsync(fileno(out));
