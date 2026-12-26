@@ -2,7 +2,7 @@
 
 > **日期**：2026-12-24  
 > **仓库与分支**：`rk3576_ipc_ota` 分支 `feat/stage3-step2-ota-ab-rollback`（基于 Step 3.1 `d88176f`）  
-> **ABI 守恒**：`include/ipc_schema.h` 零修改（ABI v2.0 `0x00020000U`，与 `rk3576_edge_vision` `9359392` 逐字节一致）  
+> **ABI 守恒**：`include/ipc_schema.h` 零修改（ABI v2.0 `0x00020000U`，与 `rk3576_edge_vision` `c5c33d7` 逐字节一致；原 `9359392` 已在公开前历史清理中折叠）  
 > **测试硬件与依赖**：FriendlyElec NanoPi M5（RK3576, Linux 6.1.141 aarch64, GCC 13.3.0, `libcurl 8.5.0`, `OpenSSL 3.0.13`, `bsdiff/bspatch 4.3-23`）
 
 ---

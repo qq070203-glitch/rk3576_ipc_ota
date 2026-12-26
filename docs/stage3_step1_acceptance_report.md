@@ -2,7 +2,7 @@
 
 > **日期**：2026-12-24  
 > **仓库与分支**：`rk3576_ipc_ota` 分支 `feat/stage3-step1-thermal-wdt`（基线 commit `5635a1c`）  
-> **只读对照仓库**：`rk3576_edge_vision`（commit `9359392`，`include/ipc_schema.h` ABI v2.0 逐字节一致，零修改）  
+> **只读对照仓库**：`rk3576_edge_vision`（commit `c5c33d7`；原脱敏提交 `9359392` 已在公开前历史清理中折叠，`include/ipc_schema.h` ABI v2.0 逐字节一致，零修改）  
 > **测试硬件**：FriendlyElec NanoPi M5（RK3576, Linux 6.1.141 aarch64, GCC 13.3.0）
 
 ---
