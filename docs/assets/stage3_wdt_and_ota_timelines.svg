@@ -46,11 +46,14 @@
 <text x="581.0" y="317.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.4" fill="#475569">Elapsed Time (s) · daemon_fds constant = 9 · exit magic close &apos;V&apos; (0 false reboots)</text>
 <rect x="516.2" y="138.0" width="173.1" height="150.0" fill="#dc2626" fill-opacity="0.10"/>
 <line x1="689.4" y1="138.0" x2="689.4" y2="288.0" stroke="#dc2626" stroke-width="1.6" stroke-dasharray="4,2"/>
-<text x="602.8" y="153.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="9.5" font-weight="700" fill="#dc2626">SIGSTOP frozen (5,022 ms)</text>
-<text x="695.4" y="153.0" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.2" font-weight="600" fill="#0d9488">PID 2502 healed (100 ms backoff)</text>
+<rect x="528.8" y="144.0" width="148" height="16" rx="3" fill="#ffffff" fill-opacity="0.92" stroke="#fecaca" stroke-width="0.6"/>
+<text x="602.8" y="155.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="9.2" font-weight="700" fill="#dc2626">SIGSTOP frozen (5,022 ms)</text>
+<rect x="695.4" y="144.0" width="214" height="16" rx="3" fill="#ffffff" fill-opacity="0.92" stroke="#99f6e4" stroke-width="0.6"/>
+<text x="701.4" y="155.5" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="8.9" font-weight="600" fill="#0d9488">PID 2502 healed (100 ms backoff)</text>
 <polyline fill="none" stroke="#2563eb" stroke-width="2.2" points="90.0,288.0 124.9,184.7 159.6,173.2 194.5,177.8 229.2,175.7 263.8,174.0 298.4,177.6 333.2,174.0 367.9,175.5 402.9,177.4 437.6,175.5 472.3,177.6 511.9,173.8 546.8,173.8 581.7,173.8 616.6,173.8 651.6,173.8 689.4,194.2 724.0,179.2 758.8,172.5 793.4,175.5 828.2,174.0 863.1,177.2 898.0,174.2 932.9,178.9 967.8,175.5 1002.5,174.2 1037.2,177.9 1072.0,173.6"/>
 <polyline fill="none" stroke="#7c3aed" stroke-width="1.8" stroke-dasharray="5,3" points="90.0,239.2 124.9,239.2 159.6,239.2 194.5,239.2 229.2,239.2 263.8,239.2 298.4,239.2 333.2,239.2 367.9,239.2 402.9,239.2 437.6,239.2 472.3,239.2 511.9,239.2 546.8,239.2 581.7,239.2 616.6,239.2 651.6,239.2 689.4,186.5 724.0,186.5 758.8,186.5 793.4,186.5 828.2,186.5 863.1,186.5 898.0,186.5 932.9,186.5 967.8,186.5 1002.5,186.5 1037.2,186.5 1072.0,186.5"/>
-<text x="1064.0" y="180.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="8.8" fill="#7c3aed">daemon 0.81→1.69 MB (popen arena, flat)</text>
+<rect x="820.0" y="246.8" width="244" height="16" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#ddd6fe" stroke-width="0.7"/>
+<text x="942.0" y="258.2" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="8.6" font-weight="600" fill="#7c3aed">daemon 0.81→1.69 MB (popen arena, flat)</text>
 <rect x="32.0" y="340.0" width="1056.0" height="232.0" rx="8" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
 <rect x="90.0" y="388.0" width="982.0" height="150.0" fill="#ffffff" stroke="#e2e8f0" stroke-width="0.8"/>
 <text x="46.0" y="360.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="12.2" font-weight="700" fill="#0f172a">Step 3.2 · A/B Atomic Switch (33.67 ms) → Bad v2.0.0 3× Crash → ~1.2 s Auto-Rollback → slot_a PID 3049</text>
@@ -63,14 +66,14 @@
 <text x="279.0" y="375.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.0" fill="#475569">trial crash window</text>
 <line x1="90.0" y1="538.0" x2="1072.0" y2="538.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
 <text x="83.0" y="541.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">0</text>
-<line x1="90.0" y1="500.5" x2="1072.0" y2="500.5" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
-<text x="83.0" y="504.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">2</text>
-<line x1="90.0" y1="463.0" x2="1072.0" y2="463.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
-<text x="83.0" y="466.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">4</text>
-<line x1="90.0" y1="425.5" x2="1072.0" y2="425.5" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
-<text x="83.0" y="429.0" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">6</text>
-<line x1="90.0" y1="388.0" x2="1072.0" y2="388.0" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
-<text x="83.0" y="391.5" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">8</text>
+<line x1="90.0" y1="505.4" x2="1072.0" y2="505.4" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="83.0" y="508.9" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">2</text>
+<line x1="90.0" y1="472.8" x2="1072.0" y2="472.8" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="83.0" y="476.3" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">4</text>
+<line x1="90.0" y1="440.2" x2="1072.0" y2="440.2" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="83.0" y="443.7" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">6</text>
+<line x1="90.0" y1="407.6" x2="1072.0" y2="407.6" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="83.0" y="411.1" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">8</text>
 <line x1="90.0" y1="538.0" x2="1072.0" y2="538.0" stroke="#94a3b8" stroke-width="1.1"/>
 <line x1="90.0" y1="388.0" x2="90.0" y2="538.0" stroke="#94a3b8" stroke-width="1.1"/>
 <line x1="90.0" y1="538.0" x2="90.0" y2="542.0" stroke="#94a3b8" stroke-width="1"/>
@@ -85,11 +88,14 @@
 <text x="1072.0" y="553.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.6" fill="#64748b">20s</text>
 <text x="581.0" y="567.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="10.4" fill="#475569">Elapsed Time (s) · blacklists &apos;2.0.0-bad&apos; · rollback_*.json (49 KPIs) · daemon_fds constant = 9</text>
 <rect x="493.2" y="388.0" width="123.2" height="150.0" fill="#ea580c" fill-opacity="0.16"/>
-<text x="554.8" y="403.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="9.5" font-weight="700" fill="#ea580c">slot_b 3× crash</text>
-<text x="624.5" y="403.0" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.2" font-weight="600" fill="#0d9488">rolled back → slot_a (PID 3049)</text>
-<polyline fill="none" stroke="#0d9488" stroke-width="2.2" points="90.0,538.0 140.5,439.9 191.0,422.5 241.6,425.5 292.1,427.2 342.5,425.5 392.9,424.0 443.3,425.7 508.3,427.2 565.6,427.2 616.5,440.5 667.1,429.8 717.6,425.5 768.3,427.9 819.1,423.6 869.9,427.8 920.6,425.5 971.1,425.5 1021.6,424.0 1072.0,427.8"/>
-<polyline fill="none" stroke="#0284c7" stroke-width="1.8" stroke-dasharray="4,2.5" points="90.0,436.8 140.5,397.4 191.0,397.4 241.6,397.4 292.1,397.4 342.5,397.4 392.9,397.4 443.3,397.4 508.3,523.0 565.6,538.0 616.5,397.4 667.1,397.4 717.6,397.4 768.3,397.4 819.1,397.4 869.9,397.4 920.6,397.4 971.1,397.4 1021.6,397.4 1072.0,397.4"/>
-<text x="1064.0" y="391.4" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="8.8" fill="#0284c7">worker OpenFDs: 75 → 0 → 75</text>
+<rect x="506.8" y="393.0" width="96" height="15" rx="3" fill="#ffffff" fill-opacity="0.92" stroke="#fed7aa" stroke-width="0.6"/>
+<text x="554.8" y="404.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="9.0" font-weight="700" fill="#ea580c">slot_b 3× crash</text>
+<rect x="624.5" y="393.0" width="210" height="15" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#99f6e4" stroke-width="0.7"/>
+<text x="729.5" y="404.0" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="8.9" font-weight="600" fill="#0d9488">rolled back → slot_a (PID 3049)</text>
+<polyline fill="none" stroke="#0d9488" stroke-width="2.2" points="90.0,538.0 140.5,452.7 191.0,437.6 241.6,440.2 292.1,441.6 342.5,440.2 392.9,438.9 443.3,440.3 508.3,441.6 565.6,441.6 616.5,453.2 667.1,443.9 717.6,440.2 768.3,442.3 819.1,438.5 869.9,442.1 920.6,440.2 971.1,440.2 1021.6,438.9 1072.0,442.1"/>
+<polyline fill="none" stroke="#0284c7" stroke-width="1.8" stroke-dasharray="4,2.5" points="90.0,450.0 140.5,415.7 191.0,415.7 241.6,415.7 292.1,415.7 342.5,415.7 392.9,415.7 443.3,415.7 508.3,525.0 565.6,538.0 616.5,415.7 667.1,415.7 717.6,415.7 768.3,415.7 819.1,415.7 869.9,415.7 920.6,415.7 971.1,415.7 1021.6,415.7 1072.0,415.7"/>
+<rect x="892.0" y="502.1" width="172" height="16" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#bae6fd" stroke-width="0.7"/>
+<text x="978.0" y="513.6" text-anchor="middle" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="8.6" font-weight="600" fill="#0284c7">worker OpenFDs: 75 → 0 → 75</text>
 <line x1="32" y1="586" x2="1088" y2="586" stroke="#e2e8f0" stroke-width="1"/>
 <text x="32" y="605" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Ubuntu', 'DejaVu Sans', Arial, sans-serif" font-size="9.8" fill="#64748b">Sources: stage3_step1_acceptance/03_daemon_metrics.csv &amp; stage3_step2_acceptance/03_ota_metrics.csv</text>
 <text x="1088" y="605" text-anchor="end" font-family="'SFMono-Regular', Consolas, 'Ubuntu Mono', 'DejaVu Sans Mono', monospace" font-size="9.8" fill="#64748b">bench/generate_charts.py</text>

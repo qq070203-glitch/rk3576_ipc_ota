@@ -338,9 +338,11 @@ def chart_stage5_shm_latency_throughput() -> Path:
         out.append(f'<rect x="{cx-cbw/2:.1f}" y="{yt:.1f}" width="{cbw:.1f}" height="{bh:.1f}" rx="3" fill="{col}"/>')
         txt = f"{val:.3f}" if val < 0.2 else f"{val:.2f}"
         out.append(f'<text x="{cx:.1f}" y="{yt-4:.1f}" text-anchor="middle" font-family="{MONO}" font-size="8.6" font-weight="600" fill="{col}">{txt}</text>')
-    # Ceiling callout
-    out.append(f'<line x1="{ix:.1f}" y1="{my(0.065):.1f}" x2="{ix+iw:.1f}" y2="{my(0.065):.1f}" stroke="{C_RED}" stroke-width="1" stroke-dasharray="4,3"/>')
-    out.append(f'<text x="{ix+iw-4:.1f}" y="{my(0.065)-14:.1f}" text-anchor="end" font-family="{FONT}" font-size="9.0" font-weight="600" fill="{C_RED}">CRC32 ceiling ~0.065 GB/s</text>')
+    # Ceiling callout placed cleanly in open upper-right whitespace with leader line down to 0.065
+    out.append(f'<line x1="{ix:.1f}" y1="{my(0.065):.1f}" x2="{ix+iw:.1f}" y2="{my(0.065):.1f}" stroke="{C_RED}" stroke-width="1.1" stroke-dasharray="4,3"/>')
+    out.append(f'<rect x="{ix+iw-162:.1f}" y="{my(5.55):.1f}" width="156" height="19" rx="4" fill="#fef2f2" stroke="#fecaca" stroke-width="0.8"/>')
+    out.append(f'<text x="{ix+iw-84:.1f}" y="{my(5.55)+13:.1f}" text-anchor="middle" font-family="{FONT}" font-size="9.0" font-weight="700" fill="{C_RED}">CRC32 ceiling ~0.065 GB/s</text>')
+    out.append(f'<line x1="{ix+iw-10:.1f}" y1="{my(5.55)+19:.1f}" x2="{ix+iw-10:.1f}" y2="{my(0.35):.1f}" stroke="{C_RED}" stroke-width="0.9" stroke-dasharray="2,2"/>')
 
     out.extend(svg_footer(
         w, h,
@@ -361,7 +363,7 @@ def chart_stage5_shm_latency_cdf() -> Path:
     for lst in groups.values():
         lst.sort()
 
-    w, h = 1140, 410
+    w, h = 1140, 434
     out = svg_header(
         w, h,
         "Stage 5 · Empirical One-Way Latency CDFs (Raw RTT/2 Samples, Cortex-A72)",
@@ -375,11 +377,18 @@ def chart_stage5_shm_latency_cdf() -> Path:
         (1048576, "1 MB (n=300 / transport)", 100.0, 1000.0, [100, 200, 400, 800]),
     ]
     series = [
-        ("shm_seqlock_poll", "shm_poll", C_BLUE),
-        ("shm_seqlock_efd", "shm_efd", C_TEAL),
-        ("uds_stream", "uds", C_ORANGE),
-        ("pipe", "pipe", C_RED),
+        ("shm_seqlock_poll", "shm_seqlock_poll", C_BLUE),
+        ("shm_seqlock_efd", "shm_seqlock_efd", C_TEAL),
+        ("uds_stream", "uds_stream (AF_UNIX)", C_ORANGE),
+        ("pipe", "pipe (64 KB buf)", C_RED),
     ]
+    # Shared legend strip cleanly above all 3 panels
+    lx = 32.0
+    for _, lbl, col in series:
+        out.append(f'<line x1="{lx:.1f}" y1="90" x2="{lx+18:.1f}" y2="90" stroke="{col}" stroke-width="2.6"/>')
+        out.append(f'<text x="{lx+24:.1f}" y="93.5" font-family="{FONT}" font-size="11" font-weight="600" fill="{C_SUB}">{esc(lbl)}</text>')
+        lx += len(lbl) * 6.8 + 46
+
     pw = (w - 64 - 28) / 3
     ph = 278
 
@@ -388,14 +397,14 @@ def chart_stage5_shm_latency_cdf() -> Path:
         lmin, lmax = math.log10(xlo), math.log10(xhi)
         x_ticks = [((math.log10(v) - lmin) / (lmax - lmin), f"{v:g}") for v in xticks_v]
         _, my = draw_panel_frame(
-            out, px, 88, pw, ph, ptitle, "", x_ticks, 0.0, 100.0, [0, 25, 50, 75, 95, 100],
+            out, px, 108, pw, ph, ptitle, "", x_ticks, 0.0, 104.0, [0, 25, 50, 75, 100],
             lambda v: f"{v:.0f}%", x_label="One-Way Latency (µs, log scale)",
-            legend=[(lbl, col, "line") for _, lbl, col in series] if pi == 2 else None
+            legend=None
         )
         ix, iw = px + 58, pw - 74
-        # P99 dashed reference
+        # P99 dashed reference labeled cleanly on the right below 100%
         out.append(f'<line x1="{ix:.1f}" y1="{my(99):.1f}" x2="{ix+iw:.1f}" y2="{my(99):.1f}" stroke="{C_SLATE}" stroke-width="0.9" stroke-dasharray="3,3"/>')
-        out.append(f'<text x="{ix+4:.1f}" y="{my(99)-3:.1f}" font-family="{MONO}" font-size="8.0" fill="{C_SLATE}">P99</text>')
+        out.append(f'<text x="{ix+iw-4:.1f}" y="{my(99)-4:.1f}" text-anchor="end" font-family="{MONO}" font-size="8.0" fill="{C_SLATE}">P99</text>')
 
         for tk, _, col in series:
             vals = groups[(tk, sz)]
@@ -458,21 +467,25 @@ def chart_stage3_wdt_and_ota_timelines() -> Path:
     tx_frz = mx(max(0.0, t1[rst_idx] - 5.022), 0, t1_max)
     out.append(f'<rect x="{tx_frz:.1f}" y="{90+48:.1f}" width="{tx_rst-tx_frz:.1f}" height="{ph-82:.1f}" fill="{C_RED}" fill-opacity="0.10"/>')
     out.append(f'<line x1="{tx_rst:.1f}" y1="{90+48:.1f}" x2="{tx_rst:.1f}" y2="{90+ph-34:.1f}" stroke="{C_RED}" stroke-width="1.6" stroke-dasharray="4,2"/>')
-    out.append(f'<text x="{(tx_frz+tx_rst)/2:.1f}" y="{90+63:.1f}" text-anchor="middle" font-family="{FONT}" font-size="9.5" font-weight="700" fill="{C_RED}">SIGSTOP frozen (5,022 ms)</text>')
-    out.append(f'<text x="{tx_rst+6:.1f}" y="{90+63:.1f}" font-family="{MONO}" font-size="9.2" font-weight="600" fill="{C_TEAL}">PID 2502 healed (100 ms backoff)</text>')
+    out.append(f'<rect x="{(tx_frz+tx_rst)/2 - 74:.1f}" y="{90+54:.1f}" width="148" height="16" rx="3" fill="#ffffff" fill-opacity="0.92" stroke="#fecaca" stroke-width="0.6"/>')
+    out.append(f'<text x="{(tx_frz+tx_rst)/2:.1f}" y="{90+65.5:.1f}" text-anchor="middle" font-family="{FONT}" font-size="9.2" font-weight="700" fill="{C_RED}">SIGSTOP frozen (5,022 ms)</text>')
+    out.append(f'<rect x="{tx_rst+6:.1f}" y="{90+54:.1f}" width="214" height="16" rx="3" fill="#ffffff" fill-opacity="0.92" stroke="#99f6e4" stroke-width="0.6"/>')
+    out.append(f'<text x="{tx_rst+12:.1f}" y="{90+65.5:.1f}" font-family="{MONO}" font-size="8.9" font-weight="600" fill="{C_TEAL}">PID 2502 healed (100 ms backoff)</text>')
     xs1 = [mx(t, 0, t1_max) for t in t1]
     out.append(f'<polyline fill="none" stroke="{C_BLUE}" stroke-width="2.2" points="{polyline_points(xs1, [my(float(r["fps"])) for r in d1])}"/>')
     # Daemon RSS mapped 0..2.5 MB -> 0..8
     drss1 = [float(r["daemon_rss_kb"]) / 1024.0 / 2.5 * 8.0 for r in d1]
     out.append(f'<polyline fill="none" stroke="{C_VIOLET}" stroke-width="1.8" stroke-dasharray="5,3" points="{polyline_points(xs1, [my(v) for v in drss1])}"/>')
-    out.append(f'<text x="{32+pw-24:.1f}" y="{my(drss1[-1])-6:.1f}" text-anchor="end" font-family="{MONO}" font-size="8.8" fill="{C_VIOLET}">daemon 0.81→1.69 MB (popen arena, flat)</text>')
+    # Place daemon RSS note cleanly in lower-right open whitespace below the FPS trace
+    out.append(f'<rect x="{32+pw-268:.1f}" y="{my(2.2):.1f}" width="244" height="16" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#ddd6fe" stroke-width="0.7"/>')
+    out.append(f'<text x="{32+pw-146:.1f}" y="{my(2.2)+11.5:.1f}" text-anchor="middle" font-family="{MONO}" font-size="8.6" font-weight="600" fill="{C_VIOLET}">daemon 0.81→1.69 MB (popen arena, flat)</text>')
 
     # Bottom: Bad OTA v2.0.0 auto-rollback
     mx, my = draw_panel_frame(
         out, 32, 90 + ph + 18, pw, ph,
         "Step 3.2 · A/B Atomic Switch (33.67 ms) → Bad v2.0.0 3× Crash → ~1.2 s Auto-Rollback → slot_a PID 3049",
         "FPS", [(i / 4.0, f"{i*5}s") for i in range(5)],
-        0.0, 8.0, [0, 2, 4, 6, 8], lambda v: fmt_num(v, 0),
+        0.0, 9.2, [0, 2, 4, 6, 8], lambda v: fmt_num(v, 0),
         x_label="Elapsed Time (s) · blacklists '2.0.0-bad' · rollback_*.json (49 KPIs) · daemon_fds constant = 9",
         legend=[("worker FPS", C_TEAL, "line"), ("worker FDs (×0.1)", C_SKY, "dash"), ("trial crash window", C_ORANGE, "band")]
     )
@@ -482,13 +495,16 @@ def chart_stage3_wdt_and_ota_timelines() -> Path:
     xs2 = [mx(t, 0, t2_max) for t in t2]
     xa, xb = mx(t2[r_start] - 0.3, 0, t2_max), mx(t2[r_rec], 0, t2_max)
     out.append(f'<rect x="{xa:.1f}" y="{90+ph+18+48:.1f}" width="{max(10, xb-xa):.1f}" height="{ph-82:.1f}" fill="{C_ORANGE}" fill-opacity="0.16"/>')
-    out.append(f'<text x="{(xa+xb)/2:.1f}" y="{90+ph+18+63:.1f}" text-anchor="middle" font-family="{FONT}" font-size="9.5" font-weight="700" fill="{C_ORANGE}">slot_b 3× crash</text>')
-    out.append(f'<text x="{xb+8:.1f}" y="{90+ph+18+63:.1f}" font-family="{MONO}" font-size="9.2" font-weight="600" fill="{C_TEAL}">rolled back → slot_a (PID 3049)</text>')
+    out.append(f'<rect x="{(xa+xb)/2 - 48:.1f}" y="{90+ph+18+53:.1f}" width="96" height="15" rx="3" fill="#ffffff" fill-opacity="0.92" stroke="#fed7aa" stroke-width="0.6"/>')
+    out.append(f'<text x="{(xa+xb)/2:.1f}" y="{90+ph+18+64:.1f}" text-anchor="middle" font-family="{FONT}" font-size="9.0" font-weight="700" fill="{C_ORANGE}">slot_b 3× crash</text>')
+    out.append(f'<rect x="{xb+8:.1f}" y="{90+ph+18+53:.1f}" width="210" height="15" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#99f6e4" stroke-width="0.7"/>')
+    out.append(f'<text x="{xb+113:.1f}" y="{90+ph+18+64:.1f}" text-anchor="middle" font-family="{MONO}" font-size="8.9" font-weight="600" fill="{C_TEAL}">rolled back → slot_a (PID 3049)</text>')
     out.append(f'<polyline fill="none" stroke="{C_TEAL}" stroke-width="2.2" points="{polyline_points(xs2, [my(float(r["fps"])) for r in d2])}"/>')
     # Plot worker_fds / 10 (75 -> 7.5, drops to 0 during crash!)
     wfds2 = [float(r["worker_fds"]) / 10.0 for r in d2]
     out.append(f'<polyline fill="none" stroke="{C_SKY}" stroke-width="1.8" stroke-dasharray="4,2.5" points="{polyline_points(xs2, [my(v) for v in wfds2])}"/>')
-    out.append(f'<text x="{32+pw-24:.1f}" y="{my(7.5)-6:.1f}" text-anchor="end" font-family="{MONO}" font-size="8.8" fill="{C_SKY}">worker OpenFDs: 75 → 0 → 75</text>')
+    out.append(f'<rect x="{32+pw-196:.1f}" y="{my(2.2):.1f}" width="172" height="16" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#bae6fd" stroke-width="0.7"/>')
+    out.append(f'<text x="{32+pw-110:.1f}" y="{my(2.2)+11.5:.1f}" text-anchor="middle" font-family="{MONO}" font-size="8.6" font-weight="600" fill="{C_SKY}">worker OpenFDs: 75 → 0 → 75</text>')
 
     out.extend(svg_footer(
         w, h,
@@ -526,28 +542,29 @@ def chart_stage5_joint_12h_daemon() -> Path | None:
     xt = [(hr / 12.0, f"H{hr:02d}") for hr in (0, 2, 4, 6, 8, 10, 12)]
 
     # Left: Daemon RSS & FDs
-    mx, my = draw_panel_frame(
+    mx_l, my_l = draw_panel_frame(
         out, 32, 92, pw, ph, "Daemon VmRSS (KB) & OpenFDs (Zero Growth)", "KB",
         xt, 0.0, 1200.0, [0, 300, 600, 900, 1200], lambda v: fmt_num(v, 0),
         x_label="Elapsed Time (hours)",
         legend=[("VmRSS (832 KB)", C_TEAL, "line"), ("OpenFDs (9 × 50)", C_BLUE, "dash")]
     )
-    xs = [mx(x, 0, 12) for x in hrs]
-    out.append(f'<polyline fill="none" stroke="{C_TEAL}" stroke-width="2.6" points="{polyline_points(xs, [my(mean(float(r["daemon_rss_kb"]) for r in b)) for b in buckets])}"/>')
-    out.append(f'<polyline fill="none" stroke="{C_BLUE}" stroke-width="2.0" stroke-dasharray="5,3" points="{polyline_points(xs, [my(mean(float(r["daemon_fds"]) for r in b)*50) for b in buckets])}"/>')
-    out.append(f'<text x="{mx(6,0,12):.1f}" y="{my(832)-10:.1f}" text-anchor="middle" font-family="{MONO}" font-size="10" font-weight="700" fill="{C_TEAL}">VmRSS constant 832 KB (0.00 KB/h)</text>')
-    out.append(f'<text x="{mx(6,0,12):.1f}" y="{my(450)-10:.1f}" text-anchor="middle" font-family="{MONO}" font-size="10" font-weight="700" fill="{C_BLUE}">OpenFDs constant 9</text>')
+    xs_l = [mx_l(x, 0, 12) for x in hrs]
+    out.append(f'<polyline fill="none" stroke="{C_TEAL}" stroke-width="2.6" points="{polyline_points(xs_l, [my_l(mean(float(r["daemon_rss_kb"]) for r in b)) for b in buckets])}"/>')
+    out.append(f'<polyline fill="none" stroke="{C_BLUE}" stroke-width="2.0" stroke-dasharray="5,3" points="{polyline_points(xs_l, [my_l(mean(float(r["daemon_fds"]) for r in b)*50) for b in buckets])}"/>')
+    out.append(f'<text x="{mx_l(6,0,12):.1f}" y="{my_l(832)-10:.1f}" text-anchor="middle" font-family="{MONO}" font-size="10" font-weight="700" fill="{C_TEAL}">VmRSS constant 832 KB (0.00 KB/h)</text>')
+    out.append(f'<text x="{mx_l(6,0,12):.1f}" y="{my_l(450)-10:.1f}" text-anchor="middle" font-family="{MONO}" font-size="10" font-weight="700" fill="{C_BLUE}">OpenFDs constant 9</text>')
 
-    # Right: WDT keepalive cumulative count (k) & dual thermal zones
-    mx, my = draw_panel_frame(
+    # Right: WDT keepalive cumulative count (k) & dual thermal zones (use mx_r, my_r!)
+    mx_r, my_r = draw_panel_frame(
         out, 32 + pw + 16, 92, pw, ph, "WDT Keepalive Count (k) & Thermal Zones (°C)", "k / °C",
         xt, 0.0, 64.0, [0, 16, 32, 48, 64], lambda v: fmt_num(v, 0),
         x_label="Elapsed Time (hours) · wdt_feeds=42,892 · max_gap=1,026 ms · errs=0",
         legend=[("WDT feeds (k)", C_GREEN, "line"), ("soc °C", C_RED, "line"), ("npu °C", C_ORANGE, "dash")]
     )
-    out.append(f'<polyline fill="none" stroke="{C_GREEN}" stroke-width="2.2" points="{polyline_points(xs, [my(max(float(r["wdt_feeds"]) for r in b)/1000.0) for b in buckets])}"/>')
-    out.append(f'<polyline fill="none" stroke="{C_RED}" stroke-width="1.8" points="{polyline_points(xs, [my(mean(float(r["soc_temp_c"]) for r in b)) for b in buckets])}"/>')
-    out.append(f'<polyline fill="none" stroke="{C_ORANGE}" stroke-width="1.5" stroke-dasharray="4,2.5" points="{polyline_points(xs, [my(mean(float(r["npu_temp_c"]) for r in b)) for b in buckets])}"/>')
+    xs_r = [mx_r(x, 0, 12) for x in hrs]
+    out.append(f'<polyline fill="none" stroke="{C_GREEN}" stroke-width="2.2" points="{polyline_points(xs_r, [my_r(max(float(r["wdt_feeds"]) for r in b)/1000.0) for b in buckets])}"/>')
+    out.append(f'<polyline fill="none" stroke="{C_RED}" stroke-width="1.8" points="{polyline_points(xs_r, [my_r(mean(float(r["soc_temp_c"]) for r in b)) for b in buckets])}"/>')
+    out.append(f'<polyline fill="none" stroke="{C_ORANGE}" stroke-width="1.5" stroke-dasharray="4,2.5" points="{polyline_points(xs_r, [my_r(mean(float(r["npu_temp_c"]) for r in b)) for b in buckets])}"/>')
 
     out.extend(svg_footer(
         w, h,
