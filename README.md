@@ -33,7 +33,7 @@
 | **查表 `ipc_crc32()`（v1.0.1 A72）** | **`0.223–0.245 GB/s`** · `296 B` P99 **`3.82 µs`** | 较逐位基线（`0.061–0.065 GB/s`）提速 **3.66×–3.77×** | [stage5_shm](docs/stage5_shm_bus_report.md) |
 | **`64 KB / 1 MB` 吞吐与尾延迟** | **`5.030 GB/s`**（64 KB）/ **`4.320 GB/s`**（1 MB） | `1 MB` P99 `142.76 µs` vs `pipe 839.30 µs`（**5.9×**） | [stage5_shm](docs/stage5_shm_bus_report.md) |
 | **强杀写进程零死锁（`SIGKILL`）** | **`0 µs`** 返回 `-11 (-EAGAIN)` | `dirty_read_drop_count=1`，重连自 `seq=3` 续写 | [stage5_shm](docs/stage5_shm_bus_report.md) |
-| **假死检测与硬件 WDT 自愈** | `SIGSTOP` 精确 **`5,022 ms`** 触发 | 停喂 → 黑匣子 `7,588 B` → 强杀 → `100 ms` 退避拉起 | [stage3_step1](docs/stage3_step1_acceptance_report.md) |
+| **假死检测与硬件 WDT 自愈** | `SIGSTOP` 精确 **`5,022 ms`** 触发 | 暂停喂狗 → 强杀并抓黑匣子 `7,588 B` → `100 ms` 退避拉起后恢复喂狗 | [stage3_step1](docs/stage3_step1_acceptance_report.md) |
 | **A/B 增量 OTA 与自动回滚** | 双 `fsync` 切槽 **`33.67 ms`** · 回滚 **`~1.2 s`** | `HTTP 206` 续传 + 伪签 `rc=4` / 黑名单 `rc=2` 全拦截 | [stage3_step2](docs/stage3_step2_acceptance_report.md) |
 | **12 h 联合长稳 & 20/20 拔电** | `edge_daemon` 恒定 **`832 KB / 9 FDs`** | `wdt_feeds=42,892 / errs=0`；87 次回滚黑匣子仍 `5 份 / 84 KB` | [soak12h](https://github.com/qq070203-glitch/rk3576_edge_vision/blob/main/docs/stage5_soak12h_report.md) |
 
